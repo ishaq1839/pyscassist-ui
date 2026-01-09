@@ -8,13 +8,33 @@ interface UseChatWebSocketOptions {
   agentId?: string; // For agent chats
   recipientId?: string; // For user-to-user chats (other user's ID)
   chatId?: string;
+  groupChatId?: string; // For group chats
   enabled?: boolean;
   onAgentResponse?: (response: any) => void;
   onUserMessage?: (response: any) => void;
+  onGroupChatMessage?: (response: any) => void;
+  // WhatsApp-like feature callbacks
+  onMessageDelivered?: (event: { type: string; messageId: string; chatId: string }) => void;
+  onMessageRead?: (event: { type: string; data: { messageId: string; chatId: string; userId: string; displayName: string; readAt: string } }) => void;
+  onTypingStart?: (event: { type: string; data: { userId: string; displayName: string; chatId: string } }) => void;
+  onTypingStop?: (event: { type: string; data: { userId: string; displayName: string; chatId: string } }) => void;
 }
 
 export const useChatWebSocket = (options: UseChatWebSocketOptions) => {
-  const { agentId, recipientId, chatId, enabled = true, onAgentResponse, onUserMessage } = options;
+  const { 
+    agentId, 
+    recipientId, 
+    chatId, 
+    groupChatId, 
+    enabled = true, 
+    onAgentResponse, 
+    onUserMessage, 
+    onGroupChatMessage,
+    onMessageDelivered,
+    onMessageRead,
+    onTypingStart,
+    onTypingStop,
+  } = options;
   const [isConnected, setIsConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const wsServiceRef = useRef<ChatWebSocketService | null>(null);
@@ -23,7 +43,7 @@ export const useChatWebSocket = (options: UseChatWebSocketOptions) => {
   const sendMessage = useCallback((content: string) => {
     if (wsServiceRef.current && wsServiceRef.current.isConnected()) {
       try {
-        wsServiceRef.current.sendMessage(agentId, content, chatId, recipientId);
+        wsServiceRef.current.sendMessage(agentId, content, chatId, recipientId, groupChatId);
         return true;
       } catch (err: any) {
         setError(err.message || 'Failed to send message');
@@ -33,11 +53,50 @@ export const useChatWebSocket = (options: UseChatWebSocketOptions) => {
       setError('WebSocket not connected');
       return false;
     }
-  }, [agentId, recipientId, chatId]);
+  }, [agentId, recipientId, chatId, groupChatId]);
+
+  const sendTypingStart = useCallback(() => {
+    if (wsServiceRef.current && wsServiceRef.current.isConnected() && chatId) {
+      try {
+        wsServiceRef.current.sendTypingStart(chatId);
+        return true;
+      } catch (err: any) {
+        console.error('Failed to send typing start:', err);
+        return false;
+      }
+    }
+    return false;
+  }, [chatId]);
+
+  const sendTypingStop = useCallback(() => {
+    if (wsServiceRef.current && wsServiceRef.current.isConnected() && chatId) {
+      try {
+        wsServiceRef.current.sendTypingStop(chatId);
+        return true;
+      } catch (err: any) {
+        console.error('Failed to send typing stop:', err);
+        return false;
+      }
+    }
+    return false;
+  }, [chatId]);
+
+  const markMessageAsRead = useCallback((messageId: string) => {
+    if (wsServiceRef.current && wsServiceRef.current.isConnected() && chatId) {
+      try {
+        wsServiceRef.current.markMessageAsRead(messageId, chatId);
+        return true;
+      } catch (err: any) {
+        console.error('Failed to mark message as read:', err);
+        return false;
+      }
+    }
+    return false;
+  }, [chatId]);
 
   useEffect(() => {
-    // Enable WebSocket if we have agentId, recipientId, or chatId
-    if (!enabled || !token || (!agentId && !recipientId && !chatId)) {
+    // Enable WebSocket if we have agentId, recipientId, chatId, or groupChatId
+    if (!enabled || !token || (!agentId && !recipientId && !chatId && !groupChatId)) {
       return;
     }
 
@@ -66,6 +125,41 @@ export const useChatWebSocket = (options: UseChatWebSocketOptions) => {
           // Call the callback if provided
           if (onUserMessage) {
             onUserMessage(response);
+          }
+        });
+
+        wsService.onGroupChatMessage((response) => {
+          // Call the callback if provided
+          if (onGroupChatMessage) {
+            onGroupChatMessage(response);
+          }
+        });
+
+        wsService.onMessageDelivered((event) => {
+          // Call the callback if provided
+          if (onMessageDelivered) {
+            onMessageDelivered(event);
+          }
+        });
+
+        wsService.onMessageRead((event) => {
+          // Call the callback if provided
+          if (onMessageRead) {
+            onMessageRead(event);
+          }
+        });
+
+        wsService.onTypingStart((event) => {
+          // Call the callback if provided
+          if (onTypingStart) {
+            onTypingStart(event);
+          }
+        });
+
+        wsService.onTypingStop((event) => {
+          // Call the callback if provided
+          if (onTypingStop) {
+            onTypingStop(event);
           }
         });
 
@@ -115,11 +209,14 @@ export const useChatWebSocket = (options: UseChatWebSocketOptions) => {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, token, agentId, recipientId, chatId]);
+  }, [enabled, token, agentId, recipientId, chatId, groupChatId]);
 
   return {
     isConnected,
     error,
     sendMessage,
+    sendTypingStart,
+    sendTypingStop,
+    markMessageAsRead,
   };
 };

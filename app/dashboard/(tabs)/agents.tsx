@@ -39,6 +39,7 @@ export default function AgentsScreen() {
   const [formData, setFormData] = useState({
     name: '',
     personaType: '',
+    persona: '',
   });
   const [showPersonaTypePicker, setShowPersonaTypePicker] = useState(false);
 
@@ -67,7 +68,7 @@ export default function AgentsScreen() {
     if (createSuccess) {
       // Close modal and reset form
       setShowCreateModal(false);
-      setFormData({ name: '', personaType: '' });
+      setFormData({ name: '', personaType: '', persona: '' });
       setShowPersonaTypePicker(false);
       dispatch(clearCreateSuccess());
       dispatch(clearError());
@@ -91,11 +92,22 @@ export default function AgentsScreen() {
       return;
     }
 
+    // Validate persona field when custom is selected
+    const isCustom = formData.personaType !== '' && 
+      !formData.personaType.startsWith('therapist_') && 
+      !formData.personaType.startsWith('counselor_') && 
+      !formData.personaType.startsWith('friend_');
+    if (isCustom && !formData.persona.trim()) {
+      Alert.alert('Validation Error', 'Please provide a persona description for custom agents');
+      return;
+    }
+
     try {
       const result = await dispatch(
         createAgent({
           name: formData.name.trim(),
           personaType: formData.personaType.trim(),
+          ...(isCustom && formData.persona.trim() ? { persona: formData.persona.trim() } : {}),
         })
       );
 
@@ -111,11 +123,17 @@ export default function AgentsScreen() {
 
   const handleCloseModal = () => {
     setShowCreateModal(false);
-    setFormData({ name: '', personaType: '' });
+    setFormData({ name: '', personaType: '', persona: '' });
     setShowPersonaTypePicker(false);
     dispatch(clearError());
     dispatch(clearCreateSuccess());
   };
+
+  // Check if current personaType is custom (same logic as getPersonaTypeCategory)
+  const isCustomPersonaType = formData.personaType !== '' && 
+    !formData.personaType.startsWith('therapist_') && 
+    !formData.personaType.startsWith('counselor_') && 
+    !formData.personaType.startsWith('friend_');
 
   const getPersonaTypeCategory = (personaType: string): string => {
     if (personaType.startsWith('therapist_')) return 'Therapist';
@@ -209,21 +227,14 @@ export default function AgentsScreen() {
       <Modal
         visible={showCreateModal}
         animationType="slide"
-        transparent={true}
+        transparent={false}
         onRequestClose={handleCloseModal}>
-        <KeyboardAvoidingView
-          style={styles.modalOverlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-          <TouchableOpacity
-            style={styles.modalOverlay}
-            activeOpacity={1}
-            onPress={handleCloseModal}>
-            <View
-              style={{ width: '100%', alignItems: 'center', justifyContent: 'center' }}
-              onStartShouldSetResponder={() => true}
-              onTouchEnd={(e) => e.stopPropagation()}>
-              <ThemedView
-                style={[styles.modalContent, { backgroundColor }]}>
+        <SafeAreaView style={[styles.modalFullScreen, { backgroundColor }]} edges={['top', 'bottom']}>
+          <KeyboardAvoidingView
+            style={styles.modalFullScreen}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+            <ThemedView
+              style={[styles.modalContentFullScreen, { backgroundColor }]}>
                 <ThemedView style={[styles.modalHeader, { borderBottomColor: borderColor }]}>
                   <ThemedText type="title" style={[styles.modalTitle, { color: textColor }]}>
                     Create New Agent
@@ -321,7 +332,17 @@ export default function AgentsScreen() {
                                   },
                                 ]}
                                 onPress={() => {
-                                  setFormData({ ...formData, personaType: personaType.type });
+                                  const newPersonaType = personaType.type;
+                                  const isCustom = newPersonaType !== '' && 
+                                    !newPersonaType.startsWith('therapist_') && 
+                                    !newPersonaType.startsWith('counselor_') && 
+                                    !newPersonaType.startsWith('friend_');
+                                  setFormData({ 
+                                    ...formData, 
+                                    personaType: newPersonaType,
+                                    // Clear persona if switching away from custom
+                                    persona: isCustom ? formData.persona : ''
+                                  });
                                   setShowPersonaTypePicker(false);
                                 }}
                                 activeOpacity={0.7}>
@@ -352,16 +373,40 @@ export default function AgentsScreen() {
                     )}
                   </ThemedView>
 
+                  {/* Persona field - only show when custom is selected */}
+                  {isCustomPersonaType && (
+                    <ThemedView style={styles.formGroup}>
+                      <ThemedText style={[styles.label, { color: textColor }]}>Persona *</ThemedText>
+                      <TextInput
+                        style={[
+                          styles.textArea,
+                          { color: textColor, borderColor, backgroundColor: cardBackgroundColor },
+                        ]}
+                        placeholder="Enter a unique AI assistant with a specific personality tailored to my needs."
+                        placeholderTextColor={placeholderColor}
+                        value={formData.persona}
+                        onChangeText={(text) => setFormData({ ...formData, persona: text })}
+                        editable={!isCreating}
+                        multiline
+                        numberOfLines={4}
+                        textAlignVertical="top"
+                      />
+                      <ThemedText style={[styles.hint, { color: placeholderColor }]}>
+                        Describe the personality and behavior of your custom agent
+                      </ThemedText>
+                    </ThemedView>
+                  )}
+
                   <TouchableOpacity
                     style={[
                       styles.submitButton,
                       {
                         backgroundColor: tintColor,
-                        opacity: isCreating || !formData.name.trim() || !formData.personaType ? 0.6 : 1,
+                        opacity: isCreating || !formData.name.trim() || !formData.personaType || (isCustomPersonaType && !formData.persona.trim()) ? 0.6 : 1,
                       },
                     ]}
                     onPress={handleCreateAgent}
-                    disabled={isCreating || !formData.name.trim() || !formData.personaType}
+                    disabled={isCreating || !formData.name.trim() || !formData.personaType || (isCustomPersonaType && !formData.persona.trim())}
                     activeOpacity={0.7}>
                     {isCreating ? (
                       <ActivityIndicator color="#FFFFFF" />
@@ -371,9 +416,8 @@ export default function AgentsScreen() {
                   </TouchableOpacity>
                 </ScrollView>
               </ThemedView>
-            </View>
-          </TouchableOpacity>
-        </KeyboardAvoidingView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
       </Modal>
     </SafeAreaView>
   );
@@ -526,6 +570,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  modalFullScreen: {
+    flex: 1,
+    width: '100%',
+  },
+  modalContentFullScreen: {
+    flex: 1,
+    width: '100%',
+    padding: 20,
+  },
   modalContent: {
     width: '90%',
     maxWidth: 500,
@@ -556,7 +609,8 @@ const styles = StyleSheet.create({
     padding: 4,
   },
   modalScrollView: {
-    flexGrow: 1,
+    flex: 1,
+    width: '100%',
     paddingHorizontal: 20,
   },
   formGroup: {

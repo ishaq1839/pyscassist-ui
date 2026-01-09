@@ -77,6 +77,7 @@ export interface PersonaTypesResponse {
 export interface CreateAgentRequest {
   name: string;
   personaType: string;
+  persona?: string; // Optional persona field for custom agents
 }
 
 // Create agent response (from POST /agent)

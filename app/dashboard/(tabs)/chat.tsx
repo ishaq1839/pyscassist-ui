@@ -27,10 +27,12 @@ export default function ChatScreen() {
   const textColor = useThemeColor({}, 'text');
   const borderColor = useThemeColor({ light: '#E0E0E0', dark: '#333' }, 'icon');
   const tintColor = useThemeColor({ light: '#0a7ea4', dark: '#0a7ea4' }, 'tint');
+  // WhatsApp-like card background
   const cardBackgroundColor = useThemeColor(
-    { light: '#F5F5F5', dark: '#1E1E1E' },
+    { light: '#FFFFFF', dark: '#1F2C34' },
     'background'
   );
+  const metaTextColor = useThemeColor({ light: '#667781', dark: '#8696A0' }, 'text');
 
   useEffect(() => {
     // Fetch chats and available contacts when component mounts
@@ -159,7 +161,7 @@ export default function ChatScreen() {
             return (
               <TouchableOpacity
                 key={chat.chatId}
-                style={[styles.chatCard, { borderColor, backgroundColor: cardBackgroundColor }]}
+                style={[styles.chatCard, { backgroundColor: cardBackgroundColor }]}
                 onPress={() => handleChatPress(chat.chatId)}
                 activeOpacity={0.7}>
                 <ThemedView style={styles.chatContent}>
@@ -167,16 +169,16 @@ export default function ChatScreen() {
                     <ThemedText style={[styles.agentName, { color: textColor }]}>
                       {displayName}
                     </ThemedText>
-                    <ThemedText style={styles.chatDate}>
+                    <ThemedText style={[styles.chatDate, { color: metaTextColor }]}>
                       {formatDate(chat.updated_utc)}
                     </ThemedText>
                   </ThemedView>
                   <ThemedView style={styles.chatFooter}>
-                    <ThemedText style={styles.messageCount}>
+                    <ThemedText style={[styles.messageCount, { color: metaTextColor }]}>
                       {chat.messageCount} message{chat.messageCount !== 1 ? 's' : ''}
                     </ThemedText>
                     {chat.active && (
-                      <ThemedView style={[styles.activeBadge, { backgroundColor: tintColor }]}>
+                      <ThemedView style={[styles.activeBadge, { backgroundColor: '#25D366' }]}>
                         <ThemedText style={styles.activeBadgeText}>Active</ThemedText>
                       </ThemedView>
                     )}
@@ -265,10 +267,11 @@ const styles = StyleSheet.create({
     opacity: 0.7,
   },
   chatCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
+    marginBottom: 1,
+    borderRadius: 0,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#E0E0E0',
+    overflow: 'hidden',
   },
   chatContent: {
     width: '100%',

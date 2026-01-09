@@ -8,17 +8,27 @@ import {
   Platform,
   ActivityIndicator,
   RefreshControl,
+  Text,
+  View,
+  Animated,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { fetchChatDetail, sendMessage, fetchChatHistory, Message, fetchAvailableContacts } from '@/store/thunks/chatThunks';
-import { clearError, clearChatHistory, clearCurrentChat, addMessages, addOptimisticMessage, replaceOptimisticMessage, addMessage, setCurrentChatFromListItem } from '@/store/slices/chatSlice';
+import { clearError, clearChatHistory, clearCurrentChat, addMessages, addOptimisticMessage, replaceOptimisticMessage, addMessage, setCurrentChatFromListItem, updateMessageDelivered, updateMessageRead, markMessageAsFailed, markMessageAsRetrying } from '@/store/slices/chatSlice';
 import { useChatWebSocket } from '@/hooks/useChatWebSocket';
 import { store } from '@/store/store';
+import { storage } from '@/utils/storage';
+import { fetchProfile } from '@/store/thunks/profileThunks';
+import { API_BASE_URL } from '@/api/axiosConfig';
+import { API_ENDPOINTS } from '@/api/constants';
+import axios from 'axios';
+import { setToken, setRefreshToken, setUser } from '@/store/slices/authSlice';
 
 export default function ChatDetailScreen() {
   const { chatId } = useLocalSearchParams<{ chatId: string }>();
@@ -47,6 +57,17 @@ export default function ChatDetailScreen() {
 
   const [messageText, setMessageText] = useState('');
   const [useWebSocket, setUseWebSocket] = useState(true); // Toggle between WebSocket and REST
+  const [isTyping, setIsTyping] = useState(false); // Track if current user is typing
+  const [otherUserTyping, setOtherUserTyping] = useState(false); // Track if other user is typing (user-to-user chats only)
+  const [agentTyping, setAgentTyping] = useState<{ agentId: string; displayName: string } | null>(null); // Track if agent is typing
+  const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const agentTypingTimeoutRef = useRef<NodeJS.Timeout | null>(null); // Timeout to clear agent typing if no stop event
+  const readMessagesRef = useRef<Set<string>>(new Set()); // Track which messages we've marked as read
+  
+  // Animated values for typing dots
+  const dot1Anim = useRef(new Animated.Value(0.4)).current;
+  const dot2Anim = useRef(new Animated.Value(0.4)).current;
+  const dot3Anim = useRef(new Animated.Value(0.4)).current;
 
   // Merge current messages with history for display, removing duplicates
   // Only show messages that belong to the current chat
@@ -89,7 +110,14 @@ export default function ChatDetailScreen() {
   }, [chatHistory, currentChatMessages, currentChat, chatId]);
 
   // WebSocket hook - enabled for both agent and user chats
-  const { isConnected: wsConnected, error: wsError, sendMessage: wsSendMessage } = useChatWebSocket({
+  const { 
+    isConnected: wsConnected, 
+    error: wsError, 
+    sendMessage: wsSendMessage,
+    sendTypingStart,
+    sendTypingStop,
+    markMessageAsRead: wsMarkMessageAsRead,
+  } = useChatWebSocket({
     agentId: isUserChat ? undefined : (currentChat?.agentId || undefined),
     recipientId: isUserChat ? otherUserId : undefined,
     chatId: currentChat?.chatId,
@@ -139,6 +167,13 @@ export default function ChatDetailScreen() {
         const messageExists = messages.some((msg: any) => msg.messageId === response.agentMessage.messageId);
         if (!messageExists) {
           dispatch(addMessage(response.agentMessage));
+        }
+        
+        // Clear agent typing indicator when agent message arrives
+        setAgentTyping(null);
+        if (agentTypingTimeoutRef.current) {
+          clearTimeout(agentTypingTimeoutRef.current);
+          agentTypingTimeoutRef.current = null;
         }
       }
     },
@@ -193,7 +228,210 @@ export default function ChatDetailScreen() {
         dispatch(addMessage(response.message));
       }
     },
+    onMessageDelivered: (event) => {
+      // Handle message delivered event
+      if (event.messageId && event.chatId === currentChat?.chatId) {
+        dispatch(updateMessageDelivered({ messageId: event.messageId }));
+      }
+    },
+    onMessageRead: (event) => {
+      // Handle message read event
+      if (event.data?.messageId && event.data.chatId === currentChat?.chatId) {
+        dispatch(updateMessageRead({ messageId: event.data.messageId }));
+      }
+    },
+    onTypingStart: (event) => {
+      // Handle typing start event
+      if (!currentChat?.chatId) return;
+      
+      console.log('⌨️ [Chat] Typing start event received:', event);
+      
+      // For single chat format (direct properties)
+      if (event.chatId === currentChat.chatId) {
+        // Agent typing (for agent chats)
+        if (event.participantType === 'agent' && event.agentId && event.displayName) {
+          console.log('🤖 [Chat] Agent typing:', event.displayName);
+          setAgentTyping({ agentId: event.agentId, displayName: event.displayName });
+          
+          // Clear agent typing after 5 seconds if no stop event
+          if (agentTypingTimeoutRef.current) {
+            clearTimeout(agentTypingTimeoutRef.current);
+          }
+          agentTypingTimeoutRef.current = setTimeout(() => {
+            setAgentTyping(null);
+          }, 5000);
+        }
+        // User typing (for user-to-user chats) - check participantType instead of userId
+        else if (isUserChat && event.participantType === 'user') {
+          console.log('👤 [Chat] User typing');
+          setOtherUserTyping(true);
+        }
+      }
+      // For nested data format (group chat style, but might be used for single chats too)
+      else if (event.data?.chatId === currentChat.chatId) {
+        if (event.data.participantType === 'agent' && event.data.agentId && event.data.displayName) {
+          console.log('🤖 [Chat] Agent typing (nested format):', event.data.displayName);
+          setAgentTyping({ agentId: event.data.agentId, displayName: event.data.displayName });
+          
+          if (agentTypingTimeoutRef.current) {
+            clearTimeout(agentTypingTimeoutRef.current);
+          }
+          agentTypingTimeoutRef.current = setTimeout(() => {
+            setAgentTyping(null);
+          }, 5000);
+        } else if (isUserChat && (event.data.type === 'user' || event.data.participantType === 'user')) {
+          console.log('👤 [Chat] User typing (nested format)');
+          setOtherUserTyping(true);
+        }
+      }
+    },
+    onTypingStop: (event) => {
+      // Handle typing stop event
+      if (!currentChat?.chatId) return;
+      
+      console.log('⌨️ [Chat] Typing stop event received:', event);
+      
+      // For single chat format (direct properties)
+      if (event.chatId === currentChat.chatId) {
+        // Agent typing stop
+        if (event.participantType === 'agent' && event.agentId) {
+          console.log('🤖 [Chat] Agent stopped typing');
+          setAgentTyping(null);
+          if (agentTypingTimeoutRef.current) {
+            clearTimeout(agentTypingTimeoutRef.current);
+            agentTypingTimeoutRef.current = null;
+          }
+        }
+        // User typing stop - check participantType instead of userId
+        else if (isUserChat && event.participantType === 'user') {
+          console.log('👤 [Chat] User stopped typing');
+          setOtherUserTyping(false);
+        }
+      }
+      // For nested data format
+      else if (event.data?.chatId === currentChat.chatId) {
+        if (event.data.participantType === 'agent' && event.data.agentId) {
+          console.log('🤖 [Chat] Agent stopped typing (nested format)');
+          setAgentTyping(null);
+          if (agentTypingTimeoutRef.current) {
+            clearTimeout(agentTypingTimeoutRef.current);
+            agentTypingTimeoutRef.current = null;
+          }
+        } else if (isUserChat && (event.data.type === 'user' || event.data.participantType === 'user')) {
+          console.log('👤 [Chat] User stopped typing (nested format)');
+          setOtherUserTyping(false);
+        }
+      }
+    },
   });
+
+  // Handle typing detection for current user
+  useEffect(() => {
+    if (!currentChat?.chatId || !sendTypingStart || !sendTypingStop) return;
+
+    // Clear existing timeout
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+    }
+
+    if (messageText.length === 0 && isTyping) {
+      // User cleared the message, stop typing
+      sendTypingStop();
+      setIsTyping(false);
+    } else if (messageText.length === 1 && !isTyping) {
+      // User started typing
+      sendTypingStart();
+      setIsTyping(true);
+    }
+
+    // Set timeout to stop typing after 3 seconds of inactivity
+    if (messageText.length > 0) {
+      typingTimeoutRef.current = setTimeout(() => {
+        if (isTyping) {
+          sendTypingStop();
+          setIsTyping(false);
+        }
+      }, 3000);
+    }
+
+    return () => {
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+      }
+    };
+  }, [messageText, isTyping, currentChat?.chatId, sendTypingStart, sendTypingStop]);
+
+  // Cleanup typing on unmount
+  useEffect(() => {
+    return () => {
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+      }
+      if (isTyping && sendTypingStop) {
+        sendTypingStop();
+      }
+    };
+  }, []);
+
+  // Animate typing dots (for both user and agent typing)
+  useEffect(() => {
+    const isTypingActive = otherUserTyping || !!agentTyping;
+    if (isTypingActive) {
+      // Create staggered animation for the three dots
+      const createAnimation = (animValue: Animated.Value, delay: number) => {
+        return Animated.loop(
+          Animated.sequence([
+            Animated.delay(delay),
+            Animated.timing(animValue, {
+              toValue: 1,
+              duration: 400,
+              useNativeDriver: true,
+            }),
+            Animated.timing(animValue, {
+              toValue: 0.4,
+              duration: 400,
+              useNativeDriver: true,
+            }),
+          ])
+        );
+      };
+
+      const anim1 = createAnimation(dot1Anim, 0);
+      const anim2 = createAnimation(dot2Anim, 150);
+      const anim3 = createAnimation(dot3Anim, 300);
+
+      Animated.parallel([anim1, anim2, anim3]).start();
+
+      return () => {
+        anim1.stop();
+        anim2.stop();
+        anim3.stop();
+      };
+    } else {
+      // Reset to initial state when not typing
+      dot1Anim.setValue(0.4);
+      dot2Anim.setValue(0.4);
+      dot3Anim.setValue(0.4);
+    }
+  }, [otherUserTyping, agentTyping, dot1Anim, dot2Anim, dot3Anim]);
+
+  // Mark messages as read when viewing chat
+  useEffect(() => {
+    if (!currentChat?.chatId || !wsMarkMessageAsRead || !user?.userId) return;
+
+    // Mark unread messages from other user as read
+    const unreadMessages = allMessages.filter(
+      (msg) => 
+        msg.userId !== user.userId && 
+        !msg.readByAll && 
+        !readMessagesRef.current.has(msg.messageId)
+    );
+
+    unreadMessages.forEach((msg) => {
+      wsMarkMessageAsRead(msg.messageId);
+      readMessagesRef.current.add(msg.messageId);
+    });
+  }, [allMessages, currentChat?.chatId, wsMarkMessageAsRead, user?.userId]);
 
   const backgroundColor = useThemeColor({}, 'background');
   const textColor = useThemeColor({}, 'text');
@@ -282,6 +520,60 @@ export default function ChatDetailScreen() {
     }
   };
 
+  // Helper function to attempt token refresh and restore user session
+  const attemptTokenRefresh = async (): Promise<boolean> => {
+    try {
+      const refreshToken = await storage.getRefreshToken();
+      if (!refreshToken) {
+        console.warn('⚠️ [Chat] No refresh token available');
+        return false;
+      }
+
+      console.log('🔄 [Chat] Attempting to refresh token and restore session...');
+
+      // Refresh the token
+      const refreshUrl = `${API_BASE_URL}${API_ENDPOINTS.AUTH.REFRESH_TOKEN}`;
+      const refreshResponse = await axios.post<{ token: string; refreshToken?: string; message?: string }>(
+        refreshUrl,
+        { refreshToken },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            ...(API_BASE_URL.includes('ngrok') && { 'ngrok-skip-browser-warning': 'true' }),
+          },
+        }
+      );
+
+      if (!refreshResponse.data.token) {
+        console.error('❌ [Chat] Token not received in refresh response');
+        return false;
+      }
+
+      // Update token in store
+      dispatch(setToken(refreshResponse.data.token));
+      await storage.saveToken(refreshResponse.data.token);
+      if (refreshResponse.data.refreshToken) {
+        dispatch(setRefreshToken(refreshResponse.data.refreshToken));
+        await storage.saveRefreshToken(refreshResponse.data.refreshToken);
+      }
+
+      // Fetch user profile to restore user session
+      const profileResult = await dispatch(fetchProfile());
+      if (fetchProfile.fulfilled.match(profileResult) && profileResult.payload.basicInfo) {
+        dispatch(setUser(profileResult.payload.basicInfo));
+        console.log('✅ [Chat] Token refreshed and user session restored');
+        return true;
+      } else {
+        console.error('❌ [Chat] Failed to fetch user profile after token refresh');
+        return false;
+      }
+    } catch (error) {
+      console.error('❌ [Chat] Token refresh failed:', error instanceof Error ? error.message : 'Unknown error');
+      return false;
+    }
+  };
+
   const handleSendMessage = async () => {
     if (!messageText.trim() || !currentChat || (isSending && !useWebSocket)) {
       return;
@@ -290,11 +582,22 @@ export default function ChatDetailScreen() {
     const content = messageText.trim();
     const tempMessageId = `temp-${Date.now()}-${Math.random()}`;
     
-    // Immediately add message locally - don't wait for API response
-    // Always use the current logged-in user's userId to ensure correct side rendering
-    if (!user?.userId) {
-      console.error('❌ [Chat] Cannot send message: user not logged in');
-      return;
+    // Check if user is logged in, if not try to refresh token
+    let currentUser = user;
+    if (!currentUser?.userId) {
+      console.log('🔄 [Chat] User not found, attempting token refresh...');
+      const refreshed = await attemptTokenRefresh();
+      if (!refreshed) {
+        console.error('❌ [Chat] Cannot send message: user not logged in and token refresh failed');
+        return;
+      }
+      // After refresh, get the updated user from store
+      const state = store.getState() as any;
+      currentUser = state.auth?.user;
+      if (!currentUser?.userId) {
+        console.error('❌ [Chat] User still not available after token refresh');
+        return;
+      }
     }
     
     // Calculate sequence number based on the highest sequence number in all messages
@@ -302,22 +605,20 @@ export default function ChatDetailScreen() {
       ? Math.max(...allMessages.map(msg => msg.sequenceNumber || 0))
       : 0;
     
-    const localMessage: Message = {
-      messageId: tempMessageId,
-      chatId: currentChat.chatId,
-      userId: user.userId, // Always use current logged-in user's ID
-      agentId: currentChat.agentId, // Optional - may be undefined for user chats
-      role: 'user',
+    // Add optimistic message immediately to UI
+    dispatch(addOptimisticMessage({
       content,
-      sequenceNumber: maxSequenceNumber + 1, // Use max + 1 to ensure correct ordering
-      created_utc: new Date().toISOString(),
-    };
-    
-    // Add message immediately to UI - this happens synchronously
-    dispatch(addMessage(localMessage));
+      tempId: tempMessageId,
+    }));
     
     // Clear input immediately
     setMessageText('');
+    
+    // Stop typing if user was typing
+    if (isTyping && sendTypingStop) {
+      sendTypingStop();
+      setIsTyping(false);
+    }
     
     // Now send to server in the background (non-blocking)
 
@@ -336,7 +637,8 @@ export default function ChatDetailScreen() {
 
         const success = wsSendMessage(content);
         if (!success) {
-          // WebSocket failed, fallback to REST API
+          // WebSocket failed, mark message as failed and fallback to REST API
+          dispatch(markMessageAsFailed({ messageId: tempMessageId }));
           console.log('⚠️ [Chat] WebSocket send failed, falling back to REST API');
           const result = await dispatch(
             sendMessage({
@@ -358,14 +660,18 @@ export default function ChatDetailScreen() {
             if (result.payload.agentMessage && result.payload.chat.chatType === 'agent') {
               dispatch(addMessage(result.payload.agentMessage));
             }
+          } else if (sendMessage.rejected.match(result)) {
+            // REST API also failed, keep failed status
+            dispatch(markMessageAsFailed({ messageId: tempMessageId }));
           }
         } else {
           // WebSocket send succeeded - response handlers will update the UI
-          // Don't fetch chat detail to avoid overwriting messages and causing duplicates
           console.log('✅ [Chat] Message sent via WebSocket, response handlers will update UI');
         }
       } catch (error) {
         console.error('❌ [Chat] WebSocket error, falling back to REST API:', error);
+        // Mark message as failed
+        dispatch(markMessageAsFailed({ messageId: tempMessageId }));
         // Fallback to REST API
         const result = await dispatch(
           sendMessage({
@@ -387,6 +693,9 @@ export default function ChatDetailScreen() {
           if (result.payload.agentMessage && result.payload.chat.chatType === 'agent') {
             dispatch(addMessage(result.payload.agentMessage));
           }
+        } else if (sendMessage.rejected.match(result)) {
+          // REST API also failed, keep failed status
+          dispatch(markMessageAsFailed({ messageId: tempMessageId }));
         }
       }
     } else {
@@ -412,10 +721,77 @@ export default function ChatDetailScreen() {
           if (result.payload.agentMessage && result.payload.chat.chatType === 'agent') {
             dispatch(addMessage(result.payload.agentMessage));
           }
+        } else if (sendMessage.rejected.match(result)) {
+          // REST API failed, mark message as failed
+          dispatch(markMessageAsFailed({ messageId: tempMessageId }));
         }
       } catch (error) {
         console.error('Error sending message:', error);
+        dispatch(markMessageAsFailed({ messageId: tempMessageId }));
       }
+    }
+    
+    // Scroll to bottom after sending
+    setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 100);
+  };
+
+  const handleRetryMessage = async (messageToRetry: Message) => {
+    if (!currentChat?.chatId || !user?.userId) {
+      console.error('❌ [Chat] Cannot retry message: chatId or user not available');
+      return;
+    }
+
+    // Mark message as retrying (remove failed status)
+    dispatch(markMessageAsRetrying({ messageId: messageToRetry.messageId }));
+
+    // Attempt to resend the message
+    const content = messageToRetry.content;
+    const tempMessageId = messageToRetry.messageId; // Use original temp ID for replacement
+
+    // Try WebSocket first if connected, otherwise fallback to REST API
+    if (wsConnected && wsSendMessage) {
+      try {
+        const sent = wsSendMessage(content);
+        if (!sent) {
+          // WebSocket send failed, mark message as failed again
+          dispatch(markMessageAsFailed({ messageId: tempMessageId }));
+          return;
+        }
+        console.log('✅ [Chat] Message retried via WebSocket, response handlers will update UI');
+        return;
+      } catch (error) {
+        console.warn('⚠️ [Chat] WebSocket retry failed, falling back to REST API:', error);
+        dispatch(markMessageAsFailed({ messageId: tempMessageId }));
+      }
+    }
+
+    // Fallback to REST API
+    try {
+      const result = await dispatch(
+        sendMessage({
+          chatId: currentChat.chatId,
+          content,
+        })
+      );
+
+      if (sendMessage.fulfilled.match(result)) {
+        if (result.payload.message) {
+          dispatch(replaceOptimisticMessage({
+            tempId: tempMessageId,
+            realMessage: result.payload.message,
+          }));
+        }
+        if (result.payload.agentMessage && result.payload.chat.chatType === 'agent') {
+          dispatch(addMessage(result.payload.agentMessage));
+        }
+      } else if (sendMessage.rejected.match(result)) {
+        dispatch(markMessageAsFailed({ messageId: tempMessageId }));
+      }
+    } catch (error) {
+      console.error('Error retrying message via REST API:', error);
+      dispatch(markMessageAsFailed({ messageId: tempMessageId }));
     }
   };
 
@@ -500,54 +876,56 @@ export default function ChatDetailScreen() {
 
   if (isLoading && !currentChat) {
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor }]} edges={['top']}>
-        <ThemedView style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={tintColor} />
-          <ThemedText style={styles.loadingText}>Loading chat...</ThemedText>
-        </ThemedView>
+      <SafeAreaView style={styles.container} edges={['top']}>
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color="#075E54" />
+          <Text style={styles.loadingText}>Loading chat...</Text>
+        </View>
       </SafeAreaView>
     );
   }
 
   if (!currentChat) {
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor }]} edges={['top']}>
-        <ThemedView style={styles.errorContainer}>
-          <ThemedText style={styles.errorText}>
+      <SafeAreaView style={styles.container} edges={['top']}>
+        <View style={styles.errorContainer}>
+          <Text style={styles.errorText}>
             {error || 'Chat not found'}
-          </ThemedText>
+          </Text>
           <TouchableOpacity
-            style={[styles.backButton, { backgroundColor: tintColor }]}
+            style={[styles.backButton, { backgroundColor: '#075E54' }]}
             onPress={() => router.back()}>
-            <ThemedText style={styles.backButtonText}>Go Back</ThemedText>
+            <Text style={styles.backButtonText}>Go Back</Text>
           </TouchableOpacity>
-        </ThemedView>
+        </View>
       </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor }]} edges={['top', 'bottom']}>
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
       <KeyboardAvoidingView
         style={styles.keyboardView}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}>
         {/* Header */}
-        <ThemedView style={[styles.header, { borderBottomColor: borderColor }]}>
+        <View style={[styles.header, { backgroundColor: '#075E54', borderBottomColor: 'rgba(0,0,0,0.1)' }]}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backButtonHeader}>
-            <ThemedText style={[styles.backText, { color: tintColor }]}>← Back</ThemedText>
+            <MaterialIcons name="arrow-back" size={24} color="#fff" />
           </TouchableOpacity>
-          <ThemedText style={[styles.headerTitle, { color: textColor }]}>
-            {chatTitle}
-          </ThemedText>
-          <ThemedView style={styles.headerSpacer} />
-        </ThemedView>
+          <View style={styles.headerContent}>
+            <Text style={styles.headerTitle}>
+              {chatTitle}
+            </Text>
+          </View>
+          <View style={styles.headerSpacer} />
+        </View>
 
         {(error || (wsError && !wsError.includes('Failed to send message'))) && (
-          <ThemedView style={styles.errorBanner}>
-            <ThemedText style={styles.errorBannerText}>
+          <View style={styles.errorBanner}>
+            <Text style={styles.errorBannerText}>
               {error || (wsError && !wsError.includes('Failed to send message') ? wsError : '') || 'Connection error'}
-            </ThemedText>
+            </Text>
             <TouchableOpacity
               style={styles.retryButton}
               onPress={() => {
@@ -556,31 +934,25 @@ export default function ChatDetailScreen() {
                   dispatch(fetchChatDetail(chatId));
                 }
               }}>
-              <ThemedText style={styles.retryButtonText}>Retry</ThemedText>
+              <Text style={styles.retryButtonText}>Retry</Text>
             </TouchableOpacity>
-          </ThemedView>
+          </View>
         )}
         {wsError && wsError.includes('Agent not found') && (
-          <ThemedView style={[styles.errorBanner, { backgroundColor: '#FFF3E0', borderBottomColor: '#FF9800' }]}>
-            <ThemedText style={[styles.errorBannerText, { color: '#E65100' }]}>
+          <View style={[styles.errorBanner, { backgroundColor: '#FFF3E0', borderBottomColor: '#FF9800' }]}>
+            <Text style={[styles.errorBannerText, { color: '#E65100' }]}>
               ⚠️ Agent not found. Using REST API instead.
-            </ThemedText>
-          </ThemedView>
+            </Text>
+          </View>
         )}
 
-        {/* WebSocket connection status indicator */}
-        {useWebSocket && (
-          <ThemedView style={[
-            styles.wsStatusBar,
-            { backgroundColor: wsConnected ? '#E8F5E9' : '#FFF3E0', borderBottomColor: wsConnected ? '#4CAF50' : '#FF9800' }
-          ]}>
-            <ThemedText style={[
-              styles.wsStatusText,
-              { color: wsConnected ? '#2E7D32' : '#E65100' }
-            ]}>
-              {wsConnected ? '🟢 Real-time connected' : '🟡 Connecting...'}
-            </ThemedText>
-          </ThemedView>
+        {/* WebSocket connection status indicator - subtle */}
+        {useWebSocket && wsConnected !== undefined && !wsConnected && (
+          <View style={styles.wsStatusBar}>
+            <Text style={styles.wsStatusText}>
+              Connecting...
+            </Text>
+          </View>
         )}
 
         {/* Messages */}
@@ -650,98 +1022,140 @@ export default function ChatDetailScreen() {
                   300000; // 5 minutes
 
               return (
-                <ThemedView key={message.messageId}>
+                <View key={message.messageId} style={{ backgroundColor: 'transparent' }}>
                   {showTime && (
-                    <ThemedView style={styles.timeContainer}>
-                      <ThemedText style={styles.timeText}>
+                    <View style={styles.timeContainer}>
+                      <Text style={styles.timeText}>
                         {formatMessageTime(message.created_utc)}
-                      </ThemedText>
-                    </ThemedView>
+                      </Text>
+                    </View>
                   )}
-                  <ThemedView
+                  <View
                     style={[
                       styles.messageContainer,
                       isUser ? styles.userMessageContainer : styles.agentMessageContainer,
                     ]}>
-                    <ThemedView
+                    <View
                       style={[
                         styles.messageBubble,
                         isUser
-                          ? [styles.userMessage, { backgroundColor: tintColor }]
-                          : [
-                              styles.agentMessage,
-                              { backgroundColor: inputBackgroundColor, borderColor },
-                            ],
+                          ? styles.userMessage
+                          : styles.agentMessage,
                       ]}>
-                      <ThemedText
+                      <Text
                         style={[
                           styles.messageText,
-                          { color: isUser ? '#FFFFFF' : textColor },
+                          isUser ? styles.messageTextSent : styles.messageTextReceived,
                         ]}>
                         {message.content}
-                      </ThemedText>
+                      </Text>
                       {/* Show message time below each message (like WhatsApp) */}
-                      <ThemedText
-                        style={[
-                          styles.messageTime,
-                          { 
-                            color: isUser 
-                              ? 'rgba(255, 255, 255, 0.7)' 
-                              : messageTimeColor
-                          },
-                        ]}>
-                        {formatMessageTime(message.created_utc)}
-                      </ThemedText>
-                    </ThemedView>
-                  </ThemedView>
-                </ThemedView>
+                      <View style={styles.messageFooterContent}>
+                        <Text
+                          style={[
+                            styles.messageTime,
+                            isUser ? styles.messageTimeSent : styles.messageTimeReceived,
+                          ]}>
+                          {formatMessageTime(message.created_utc)}
+                          {/* Message status indicators (only for current user's messages) */}
+                          {isUser && !message.sendFailed && (
+                            <Text
+                              style={[
+                                styles.messageStatus,
+                                {
+                                  color: message.readByAll
+                                    ? '#34B7F1' // Blue for read
+                                    : message.delivered
+                                    ? 'rgba(17, 27, 33, 0.6)' // Gray for delivered
+                                    : 'rgba(17, 27, 33, 0.4)', // Light gray for pending
+                                },
+                              ]}>
+                              {' '}{message.readByAll ? '✓✓' : message.delivered ? '✓' : ''}
+                            </Text>
+                          )}
+                        </Text>
+                        {/* Retry button for failed messages */}
+                        {isUser && message.sendFailed && (
+                          <TouchableOpacity
+                            style={styles.retryButton}
+                            onPress={() => handleRetryMessage(message)}
+                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                            <MaterialIcons name="refresh" size={16} color="#F44336" />
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  </View>
+                </View>
               );
             })
           )}
+          {/* Typing indicator for agent (agent chats) */}
+          {!isUserChat && agentTyping && (
+            <View style={styles.typingIndicator}>
+              <View style={styles.typingBubble}>
+                <View style={styles.typingDots}>
+                  <Animated.View style={[styles.typingDot, { opacity: dot1Anim }]} />
+                  <Animated.View style={[styles.typingDot, { opacity: dot2Anim }]} />
+                  <Animated.View style={[styles.typingDot, { opacity: dot3Anim }]} />
+                </View>
+                <Text style={styles.typingText}>
+                  {agentTyping.displayName} is typing...
+                </Text>
+              </View>
+            </View>
+          )}
+          {/* Typing indicator for user (user-to-user chats) */}
+          {isUserChat && otherUserTyping && (
+            <View style={styles.typingIndicator}>
+              <View style={styles.typingBubble}>
+                <View style={styles.typingDots}>
+                  <Animated.View style={[styles.typingDot, { opacity: dot1Anim }]} />
+                  <Animated.View style={[styles.typingDot, { opacity: dot2Anim }]} />
+                  <Animated.View style={[styles.typingDot, { opacity: dot3Anim }]} />
+                </View>
+                <Text style={styles.typingText}>
+                  {chatTitle} is typing...
+                </Text>
+              </View>
+            </View>
+          )}
           {isLoadingHistory && (
-            <ThemedView style={styles.loadingMore}>
-              <ActivityIndicator size="small" color={tintColor} />
-            </ThemedView>
+            <View style={styles.loadingMore}>
+              <ActivityIndicator size="small" color="#075E54" />
+            </View>
           )}
         </ScrollView>
 
         {/* Input Area */}
-        <ThemedView style={[styles.inputContainer, { borderTopColor: borderColor }]}>
-          <TextInput
-            style={[
-              styles.input,
-              {
-                color: textColor,
-                backgroundColor: inputBackgroundColor,
-                borderColor,
-              },
-            ]}
-            placeholder="Type a message..."
-            placeholderTextColor={placeholderColor}
-            value={messageText}
-            onChangeText={setMessageText}
-            multiline
-            maxLength={1000}
-            editable={!isSending}
-          />
-          <TouchableOpacity
-            style={[
-              styles.sendButton,
-              {
-                backgroundColor: messageText.trim() ? tintColor : borderColor,
-                opacity: messageText.trim() && !isSending ? 1 : 0.5,
-              },
-            ]}
-            onPress={handleSendMessage}
-            disabled={!messageText.trim() || isSending}
-            activeOpacity={0.7}>
-            {isSending ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
-            ) : (
-              <ThemedText style={styles.sendButtonText}>Send</ThemedText>
-            )}
-          </TouchableOpacity>
-        </ThemedView>
+        <View style={styles.inputContainer}>
+          <View style={styles.inputWrapper}>
+            <TextInput
+              style={styles.input}
+              placeholder="Type a message..."
+              placeholderTextColor="#8696A0"
+              value={messageText}
+              onChangeText={setMessageText}
+              multiline
+              maxLength={1000}
+              editable={!isSending}
+            />
+            <TouchableOpacity
+              style={[
+                styles.sendButton,
+                { backgroundColor: messageText.trim() && !isSending ? '#25D366' : '#8696A0' },
+              ]}
+              onPress={handleSendMessage}
+              disabled={!messageText.trim() || isSending}
+              activeOpacity={0.7}>
+              {isSending ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <MaterialIcons name="send" size={24} color="#fff" />
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -835,107 +1249,208 @@ const styles = StyleSheet.create({
   },
   messagesContainer: {
     flex: 1,
+    backgroundColor: '#ECE5DD',
   },
   messagesContent: {
-    padding: 16,
-    paddingBottom: 20,
+    paddingHorizontal: 8,
+    paddingVertical: 12,
+    paddingBottom: 8,
   },
   emptyMessages: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
     paddingVertical: 60,
+    backgroundColor: 'transparent',
   },
   emptyText: {
     fontSize: 18,
     fontWeight: '600',
     marginBottom: 8,
+    color: '#667781',
+    backgroundColor: 'transparent',
   },
   emptySubtext: {
     fontSize: 14,
-    opacity: 0.7,
+    color: '#8696A0',
+    backgroundColor: 'transparent',
   },
   timeContainer: {
     alignItems: 'center',
     marginVertical: 12,
+    backgroundColor: 'transparent',
   },
   timeText: {
     fontSize: 12,
-    opacity: 0.5,
+    color: '#667781',
+    backgroundColor: 'transparent',
   },
   messageContainer: {
-    marginBottom: 8,
+    marginBottom: 2,
+    maxWidth: '75%',
+    backgroundColor: 'transparent',
   },
   userMessageContainer: {
-    alignItems: 'flex-end',
+    alignSelf: 'flex-end',
   },
   agentMessageContainer: {
-    alignItems: 'flex-start',
+    alignSelf: 'flex-start',
   },
   messageBubble: {
-    maxWidth: '80%',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 18,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    elevation: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 2,
+    overflow: 'hidden',
+    borderWidth: 0,
   },
   userMessage: {
-    borderBottomRightRadius: 4,
+    backgroundColor: '#DCF8C6',
+    borderBottomRightRadius: 2,
   },
   agentMessage: {
-    borderWidth: 1,
-    borderBottomLeftRadius: 4,
+    backgroundColor: '#fff',
+    borderBottomLeftRadius: 2,
   },
   messageText: {
-    fontSize: 16,
+    fontSize: 15,
     lineHeight: 20,
-    marginBottom: 4,
+  },
+  messageTextSent: {
+    color: '#111B21',
+  },
+  messageTextReceived: {
+    color: '#111B21',
   },
   messageTime: {
     fontSize: 11,
-    marginTop: 4,
+    marginTop: 2,
     alignSelf: 'flex-end',
+    backgroundColor: 'transparent',
+  },
+  messageTimeSent: {
+    color: 'rgba(17, 27, 33, 0.6)',
+  },
+  messageTimeReceived: {
+    color: '#667781',
+  },
+  messageFooterContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    marginTop: 2,
+    backgroundColor: 'transparent',
+  },
+  messageStatus: {
+    fontSize: 11,
+    marginLeft: 4,
+  },
+  retryButton: {
+    marginLeft: 8,
+    padding: 4,
+  },
+  typingIndicator: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    backgroundColor: 'transparent',
+  },
+  typingIndicator: {
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    backgroundColor: 'transparent',
+  },
+  typingBubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ECE5DD',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 18,
+    maxWidth: 200,
+    borderBottomLeftRadius: 4,
+  },
+  typingDots: {
+    flexDirection: 'row',
+    marginRight: 8,
+  },
+  typingDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#8696A0',
+    marginHorizontal: 1.5,
+  },
+  typingText: {
+    fontSize: 13,
+    color: '#667781',
+    fontStyle: 'italic',
+    backgroundColor: 'transparent',
+  },
+  wsStatusBar: {
+    backgroundColor: '#FFA500',
+    paddingVertical: 6,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+  },
+  wsStatusText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '500',
   },
   loadingMore: {
     paddingVertical: 12,
     alignItems: 'center',
   },
   inputContainer: {
+    backgroundColor: '#ECE5DD',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderTopWidth: 0,
+  },
+  inputWrapper: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderTopWidth: 1,
-    gap: 12,
+    backgroundColor: 'transparent',
+    borderRadius: 24,
+    paddingHorizontal: 4,
+    paddingVertical: 4,
+    minHeight: 48,
+    borderWidth: 0,
   },
   input: {
     flex: 1,
-    borderWidth: 1,
-    borderRadius: 20,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    fontSize: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 15,
+    color: '#111B21',
     maxHeight: 100,
+    minHeight: 40,
+    backgroundColor: '#fff',
+    borderRadius: 24,
   },
   sendButton: {
-    paddingHorizontal: 20,
-    paddingVertical: 10,
+    width: 40,
+    height: 40,
     borderRadius: 20,
-    minWidth: 70,
-    alignItems: 'center',
+    backgroundColor: '#25D366',
     justifyContent: 'center',
-  },
-  sendButtonText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '600',
+    alignItems: 'center',
+    marginLeft: 4,
   },
   wsStatusBar: {
-    padding: 8,
+    backgroundColor: '#F0F2F5',
+    paddingHorizontal: 16,
+    paddingVertical: 6,
     borderBottomWidth: 1,
+    borderBottomColor: 'rgba(0, 0, 0, 0.08)',
   },
   wsStatusText: {
     fontSize: 12,
-    fontWeight: '500',
     textAlign: 'center',
+    color: '#667781',
   },
 });

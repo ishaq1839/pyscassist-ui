@@ -131,6 +131,9 @@ const chatSlice = createSlice({
           content: action.payload.content,
           sequenceNumber: state.currentChatMessages.length + 1,
           created_utc: new Date().toISOString(),
+          delivered: false,
+          readByAll: false,
+          sendFailed: false,
         };
         state.currentChatMessages.push(optimisticMessage);
       }
@@ -154,9 +157,40 @@ const chatSlice = createSlice({
             (msg) => msg.messageId === action.payload.tempId
           );
           if (index !== -1) {
-            state.currentChatMessages[index] = action.payload.realMessage;
+            // Ensure delivered and readByAll are set to false if not provided
+            const updatedMessage = {
+              ...action.payload.realMessage,
+              delivered: action.payload.realMessage.delivered ?? false,
+              readByAll: action.payload.realMessage.readByAll ?? false,
+              sendFailed: false,
+            };
+            state.currentChatMessages[index] = updatedMessage;
           }
         }
+      }
+    },
+    updateMessageDelivered: (state, action: PayloadAction<{ messageId: string }>) => {
+      const message = state.currentChatMessages.find((msg) => msg.messageId === action.payload.messageId);
+      if (message) {
+        message.delivered = true;
+      }
+    },
+    updateMessageRead: (state, action: PayloadAction<{ messageId: string }>) => {
+      const message = state.currentChatMessages.find((msg) => msg.messageId === action.payload.messageId);
+      if (message) {
+        message.readByAll = true;
+      }
+    },
+    markMessageAsFailed: (state, action: PayloadAction<{ messageId: string }>) => {
+      const message = state.currentChatMessages.find((msg) => msg.messageId === action.payload.messageId);
+      if (message) {
+        message.sendFailed = true;
+      }
+    },
+    markMessageAsRetrying: (state, action: PayloadAction<{ messageId: string }>) => {
+      const message = state.currentChatMessages.find((msg) => msg.messageId === action.payload.messageId);
+      if (message) {
+        message.sendFailed = false;
       }
     },
     setCurrentChat: (state, action: PayloadAction<string | null>) => {
@@ -562,5 +596,9 @@ export const {
   replaceOptimisticMessage,
   setCurrentChat,
   setCurrentChatFromListItem,
+  updateMessageDelivered,
+  updateMessageRead,
+  markMessageAsFailed,
+  markMessageAsRetrying,
 } = chatSlice.actions;
 export default chatSlice.reducer;

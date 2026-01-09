@@ -225,88 +225,108 @@ apiClient.interceptors.response.use(
         timestamp: new Date().toISOString(),
       });
 
+      // Check for authentication-related error messages (even if status is not 401)
+      const errorMessage = data?.message || data?.error?.message || '';
+      const isAuthError = 
+        status === 401 ||
+        errorMessage.toLowerCase().includes('not logged in') ||
+        errorMessage.toLowerCase().includes('user not logged in') ||
+        errorMessage.toLowerCase().includes('unauthorized') ||
+        errorMessage.toLowerCase().includes('token expired') ||
+        errorMessage.toLowerCase().includes('token invalid') ||
+        errorMessage.toLowerCase().includes('authentication failed') ||
+        errorMessage.toLowerCase().includes('invalid token');
+
+      if (isAuthError) {
+        // Unauthorized or authentication error - try to refresh the token automatically
+        const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+        
+        // Skip refresh if this is already a refresh token request or already retried
+        if (originalRequest.url?.includes(API_ENDPOINTS.AUTH.REFRESH_TOKEN) || originalRequest._retry) {
+          // Refresh failed or already retried, logout user
+          if (storeInstance) {
+            storeInstance.dispatch(logout());
+            storage.clearAll().catch(console.error);
+          }
+          return Promise.reject(
+            new Error(data?.message || 'Authentication failed. Please login again.')
+          );
+        }
+
+        // Mark request as retried to prevent infinite loops
+        originalRequest._retry = true;
+
+        // If already refreshing, wait for that promise
+        if (isRefreshing) {
+          if (refreshPromise) {
+            try {
+              await refreshPromise;
+              // Retry original request with new token
+              if (originalRequest.headers) {
+                const state = storeInstance?.getState() as any;
+                const newToken = state?.auth?.token;
+                if (newToken) {
+                  originalRequest.headers.Authorization = `Bearer ${newToken}`;
+                }
+              }
+              console.log('🔄 [API Interceptor] Retrying original request after token refresh (queued)');
+              return apiClient(originalRequest);
+            } catch (refreshError) {
+              return Promise.reject(
+                new Error('Token refresh failed. Please login again.')
+              );
+            }
+          }
+        }
+
+        // Start refresh process
+        console.log('🔄 [API Interceptor] Authentication error detected, refreshing token...', {
+          status,
+          errorMessage,
+          endpoint: originalRequest.url,
+        });
+        
+        isRefreshing = true;
+        refreshPromise = refreshAuthToken();
+
+        try {
+          await refreshPromise;
+          isRefreshing = false;
+          refreshPromise = null;
+
+          // Retry original request with new token
+          if (originalRequest.headers) {
+            const state = storeInstance?.getState() as any;
+            const newToken = state?.auth?.token;
+            if (newToken) {
+              originalRequest.headers.Authorization = `Bearer ${newToken}`;
+            }
+          }
+          
+          console.log('🔄 [API Interceptor] Retrying original request after token refresh');
+          return apiClient(originalRequest);
+        } catch (refreshError) {
+          isRefreshing = false;
+          refreshPromise = null;
+          
+          // Refresh failed, logout user
+          if (storeInstance) {
+            storeInstance.dispatch(logout());
+            storage.clearAll().catch(console.error);
+          }
+          
+          return Promise.reject(
+            new Error('Token refresh failed. Please login again.')
+          );
+        }
+      }
+
       switch (status) {
         case 400:
           // Bad Request - validation errors, etc.
           return Promise.reject(
             new Error(data?.message || 'Invalid request. Please check your input.')
           );
-        case 401:
-          // Unauthorized - token expired or invalid
-          // Try to refresh the token automatically
-          const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
-          
-          // Skip refresh if this is already a refresh token request or already retried
-          if (originalRequest.url?.includes(API_ENDPOINTS.AUTH.REFRESH_TOKEN) || originalRequest._retry) {
-            // Refresh failed or already retried, logout user
-            if (storeInstance) {
-              storeInstance.dispatch(logout());
-              storage.clearAll().catch(console.error);
-            }
-            return Promise.reject(
-              new Error(data?.message || 'Authentication failed. Please login again.')
-            );
-          }
-
-          // Mark request as retried to prevent infinite loops
-          originalRequest._retry = true;
-
-          // If already refreshing, wait for that promise
-          if (isRefreshing) {
-            if (refreshPromise) {
-              try {
-                await refreshPromise;
-                // Retry original request with new token
-                if (originalRequest.headers) {
-                  const state = storeInstance?.getState() as any;
-                  const newToken = state?.auth?.token;
-                  if (newToken) {
-                    originalRequest.headers.Authorization = `Bearer ${newToken}`;
-                  }
-                }
-                return apiClient(originalRequest);
-              } catch (refreshError) {
-                return Promise.reject(
-                  new Error('Token refresh failed. Please login again.')
-                );
-              }
-            }
-          }
-
-          // Start refresh process
-          isRefreshing = true;
-          refreshPromise = refreshAuthToken();
-
-          try {
-            await refreshPromise;
-            isRefreshing = false;
-            refreshPromise = null;
-
-            // Retry original request with new token
-            if (originalRequest.headers) {
-              const state = storeInstance?.getState() as any;
-              const newToken = state?.auth?.token;
-              if (newToken) {
-                originalRequest.headers.Authorization = `Bearer ${newToken}`;
-              }
-            }
-            
-            console.log('🔄 [API Interceptor] Retrying original request after token refresh');
-            return apiClient(originalRequest);
-          } catch (refreshError) {
-            isRefreshing = false;
-            refreshPromise = null;
-            
-            // Refresh failed, logout user
-            if (storeInstance) {
-              storeInstance.dispatch(logout());
-              storage.clearAll().catch(console.error);
-            }
-            
-            return Promise.reject(
-              new Error('Token refresh failed. Please login again.')
-            );
-          }
         case 403:
           // Forbidden - user doesn't have permission
           return Promise.reject(

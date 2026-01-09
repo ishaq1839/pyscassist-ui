@@ -33,6 +33,9 @@ export interface Message {
   content: string;
   sequenceNumber: number;
   created_utc: string;
+  delivered?: boolean; // Message delivery status
+  readByAll?: boolean; // Message read status (for one-on-one chats, this means read by recipient)
+  sendFailed?: boolean; // Whether message sending failed
 }
 
 // Chat detail response

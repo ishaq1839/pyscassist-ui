@@ -41,6 +41,13 @@ export const API_ENDPOINTS = {
     GET_AGENT: (agentId: string) => `/agent/${agentId}`,
     PERSONA_TYPES: '/agent/persona-types',
   },
+  GROUP_CHAT: {
+    LIST: '/group-chat',
+    CREATE: '/group-chat',
+    GET_MESSAGES: (groupChatId: string) => `/group-chat/${groupChatId}/messages`,
+    SEND_MESSAGE: '/group-chat/message',
+    PARTICIPANTS: '/group-chat/participants',
+  },
   // Add more endpoint groups as needed
 } as const;
 

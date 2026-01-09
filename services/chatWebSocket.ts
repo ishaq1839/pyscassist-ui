@@ -46,6 +46,38 @@ interface UserMessageResponse {
   chatId: string;
 }
 
+interface GroupChatMessageResponse {
+  type: 'group_chat_message';
+  userMessage?: {
+    messageId: string;
+    groupChatId: string;
+    userId: string;
+    agentId: string | null;
+    role: 'user' | 'agent';
+    content: string;
+    sequenceNumber: number;
+    displayName: string;
+    created_utc: string;
+  };
+  agentResponses?: Array<{
+    agentId: string;
+    agentName: string;
+    message: {
+      messageId: string;
+      groupChatId: string;
+      userId: string;
+      agentId: string | null;
+      role: 'user' | 'agent';
+      content: string;
+      sequenceNumber: number;
+      displayName: string;
+      created_utc: string;
+    };
+    respondedTo: string;
+  }>;
+  groupChatId: string;
+}
+
 interface ErrorResponse {
   type: 'error';
   message: string;
@@ -58,15 +90,70 @@ interface ConnectionAck {
   userId: string;
 }
 
+// Typing indicator events
+interface TypingStartEvent {
+  type: 'typing_start';
+  chatId?: string; // For single chats
+  agentId?: string; // For agent typing
+  participantType?: 'agent' | 'user'; // 'agent' for agent typing, 'user' for user typing
+  displayName?: string; // Agent or user name
+  data?: { // For group chats
+    agentId?: string;
+    userId?: string;
+    type?: 'agent' | 'user';
+    displayName?: string;
+    groupChatId?: string;
+  };
+}
+
+interface TypingStopEvent {
+  type: 'typing_stop';
+  chatId?: string; // For single chats
+  agentId?: string; // For agent typing
+  participantType?: 'agent' | 'user'; // 'agent' for agent typing, 'user' for user typing
+  displayName?: string; // Agent or user name
+  data?: { // For group chats
+    agentId?: string;
+    userId?: string;
+    type?: 'agent' | 'user';
+    displayName?: string;
+    groupChatId?: string;
+  };
+}
+
+// Message status events
+interface MessageDeliveredEvent {
+  type: 'message_delivered';
+  messageId: string;
+  chatId: string;
+}
+
+interface MessageReadEvent {
+  type: 'message_read';
+  data: {
+    messageId: string;
+    chatId: string;
+    userId: string;
+    displayName: string;
+    readAt: string; // ISO 8601 timestamp
+  };
+}
+
 export class ChatWebSocketService {
   private socket: Socket | null = null;
   private apiUrl: string;
   private store: Store;
   private onAgentResponseCallback?: (response: AgentResponse) => void;
   private onUserMessageCallback?: (response: UserMessageResponse) => void;
+  private onGroupChatMessageCallback?: (response: GroupChatMessageResponse) => void;
   private onErrorCallback?: (error: ErrorResponse) => void;
   private onConnectionCallback?: (ack: ConnectionAck) => void;
   private onDisconnectCallback?: (reason: string) => void;
+  // WhatsApp-like feature callbacks
+  private onMessageDeliveredCallback?: (event: MessageDeliveredEvent) => void;
+  private onMessageReadCallback?: (event: MessageReadEvent) => void;
+  private onTypingStartCallback?: (event: TypingStartEvent) => void;
+  private onTypingStopCallback?: (event: TypingStopEvent) => void;
 
   constructor(config: ChatWebSocketConfig) {
     this.apiUrl = config.apiUrl;
@@ -86,6 +173,9 @@ export class ChatWebSocketService {
    */
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
+      let connectionResolved = false;
+      let ackTimeout: ReturnType<typeof setTimeout> | null = null;
+
       try {
         const token = this.getAuthToken();
         if (!token) {
@@ -112,11 +202,39 @@ export class ChatWebSocketService {
           reconnectionDelayMax: 5000,
         });
 
-        // Connection acknowledgment
+        // Socket.IO built-in connect event (fires when socket connects)
+        this.socket.on('connect', () => {
+          console.log('✅ [WebSocket] Socket.IO connected, socket ID:', this.socket?.id);
+          // If connection_ack doesn't come, we still consider it connected
+          // Set a timeout to resolve if connection_ack doesn't arrive
+          ackTimeout = setTimeout(() => {
+            if (!connectionResolved && this.socket?.connected) {
+              console.log('⚠️ [WebSocket] connection_ack not received, but socket is connected. Proceeding...');
+              const ackData: ConnectionAck = {
+                type: 'connection_ack',
+                status: 'connected',
+                userId: '', // Will be updated when connection_ack arrives
+              };
+              this.onConnectionCallback?.(ackData);
+              connectionResolved = true;
+              resolve();
+            }
+          }, 3000); // Wait 3 seconds for connection_ack
+        });
+
+        // Connection acknowledgment from server (preferred)
         this.socket.on('connection_ack', (data: ConnectionAck) => {
-          console.log('✅ [WebSocket] Connected:', data);
-          this.onConnectionCallback?.(data);
-          resolve();
+          console.log('✅ [WebSocket] Connection acknowledged by server:', data);
+          // Clear the timeout if it exists
+          if (ackTimeout) {
+            clearTimeout(ackTimeout);
+            ackTimeout = null;
+          }
+          if (!connectionResolved) {
+            this.onConnectionCallback?.(data);
+            connectionResolved = true;
+            resolve();
+          }
         });
 
         // Agent response
@@ -139,6 +257,114 @@ export class ChatWebSocketService {
           this.onUserMessageCallback?.(data);
         });
 
+        // Group chat message
+        this.socket.on('group_chat_message', (data: GroupChatMessageResponse) => {
+          console.log('👥 [WebSocket] Group chat message received:', {
+            groupChatId: data.groupChatId,
+            userMessageId: data.userMessage?.messageId,
+            agentResponseCount: data.agentResponses?.length || 0,
+          });
+          this.onGroupChatMessageCallback?.(data);
+        });
+
+        // Message delivered event
+        this.socket.on('message_delivered', (data: MessageDeliveredEvent) => {
+          if (!data) {
+            console.warn('⚠️ [WebSocket] Invalid message_delivered data:', data);
+            return;
+          }
+          console.log('✓ [WebSocket] Message delivered:', {
+            messageId: data.messageId,
+            chatId: data.chatId,
+          });
+          this.onMessageDeliveredCallback?.(data);
+        });
+
+        // Message read event
+        this.socket.on('message_read', (data: MessageReadEvent) => {
+          if (!data || !data.data) {
+            console.warn('⚠️ [WebSocket] Invalid message_read data:', data);
+            return;
+          }
+          console.log('✓✓ [WebSocket] Message read:', {
+            messageId: data.data.messageId,
+            chatId: data.data.chatId,
+            userId: data.data.userId,
+            displayName: data.data.displayName,
+          });
+          this.onMessageReadCallback?.(data);
+        });
+
+        // Typing start event (handles both single and group chats)
+        this.socket.on('typing_start', (data: TypingStartEvent) => {
+          if (!data) {
+            console.warn('⚠️ [WebSocket] Invalid typing_start data:', data);
+            return;
+          }
+          
+          // Handle single chat format (chatId, agentId, participantType, displayName)
+          if (data.chatId) {
+            console.log('⌨️ [WebSocket] Typing start (single chat):', {
+              chatId: data.chatId,
+              agentId: data.agentId,
+              participantType: data.participantType,
+              displayName: data.displayName,
+            });
+            this.onTypingStartCallback?.(data);
+            return;
+          }
+          
+          // Handle group chat format (data object)
+          if (data.data && data.data.groupChatId) {
+            console.log('⌨️ [WebSocket] Typing start (group chat):', {
+              agentId: data.data.agentId,
+              userId: data.data.userId,
+              type: data.data.type,
+              displayName: data.data.displayName,
+              groupChatId: data.data.groupChatId,
+            });
+            this.onTypingStartCallback?.(data);
+            return;
+          }
+          
+          console.warn('⚠️ [WebSocket] Invalid typing_start format:', data);
+        });
+
+        // Typing stop event (handles both single and group chats)
+        this.socket.on('typing_stop', (data: TypingStopEvent) => {
+          if (!data) {
+            console.warn('⚠️ [WebSocket] Invalid typing_stop data:', data);
+            return;
+          }
+          
+          // Handle single chat format (chatId, agentId, participantType, displayName)
+          if (data.chatId) {
+            console.log('⌨️ [WebSocket] Typing stop (single chat):', {
+              chatId: data.chatId,
+              agentId: data.agentId,
+              participantType: data.participantType,
+              displayName: data.displayName,
+            });
+            this.onTypingStopCallback?.(data);
+            return;
+          }
+          
+          // Handle group chat format (data object)
+          if (data.data && data.data.groupChatId) {
+            console.log('⌨️ [WebSocket] Typing stop (group chat):', {
+              agentId: data.data.agentId,
+              userId: data.data.userId,
+              type: data.data.type,
+              displayName: data.data.displayName,
+              groupChatId: data.data.groupChatId,
+            });
+            this.onTypingStopCallback?.(data);
+            return;
+          }
+          
+          console.warn('⚠️ [WebSocket] Invalid typing_stop format:', data);
+        });
+
         // Errors
         this.socket.on('error', (error: ErrorResponse) => {
           console.error('❌ [WebSocket] Error:', error);
@@ -152,8 +378,10 @@ export class ChatWebSocketService {
 
         // Connection errors
         this.socket.on('connect_error', (error) => {
-          console.error('❌ [WebSocket] Connection error:', error.message);
-          reject(error);
+          console.error('❌ [WebSocket] Connection error:', error.message, error);
+          if (!connectionResolved) {
+            reject(error);
+          }
         });
 
         // Disconnect
@@ -187,9 +415,9 @@ export class ChatWebSocketService {
   }
 
   /**
-   * Send a message to the agent or user
+   * Send a message to the agent, user, or group chat
    */
-  sendMessage(agentId: string | undefined, content: string, chatId?: string, recipientId?: string): void {
+  sendMessage(agentId: string | undefined, content: string, chatId?: string, recipientId?: string, groupChatId?: string): void {
     if (!this.socket || !this.socket.connected) {
       throw new Error('WebSocket not connected');
     }
@@ -198,11 +426,18 @@ export class ChatWebSocketService {
       agentId,
       recipientId,
       chatId,
+      groupChatId,
       contentLength: content.length,
     });
 
     // Build payload based on chat type
-    if (chatId) {
+    if (groupChatId) {
+      // Group chat - use groupChatId
+      this.socket.emit('send_message', {
+        groupChatId,
+        content,
+      });
+    } else if (chatId) {
       // Existing chat - use chatId (works for both agent and user chats)
       this.socket.emit('send_message', {
         chatId,
@@ -221,7 +456,7 @@ export class ChatWebSocketService {
         content,
       });
     } else {
-      throw new Error('Either agentId, recipientId, or chatId must be provided');
+      throw new Error('Either agentId, recipientId, chatId, or groupChatId must be provided');
     }
   }
 
@@ -247,6 +482,10 @@ export class ChatWebSocketService {
     this.onUserMessageCallback = callback;
   }
 
+  onGroupChatMessage(callback: (response: GroupChatMessageResponse) => void): void {
+    this.onGroupChatMessageCallback = callback;
+  }
+
   /**
    * Set callback for errors
    */
@@ -266,6 +505,87 @@ export class ChatWebSocketService {
    */
   onDisconnect(callback: (reason: string) => void): void {
     this.onDisconnectCallback = callback;
+  }
+
+  /**
+   * Send typing start indicator
+   */
+  sendTypingStart(chatId: string): void {
+    if (!this.socket || !this.socket.connected) {
+      throw new Error('WebSocket not connected');
+    }
+
+    console.log('⌨️ [WebSocket] Sending typing start:', {
+      chatId,
+    });
+
+    this.socket.emit('typing_start', {
+      chatId,
+    });
+  }
+
+  /**
+   * Send typing stop indicator
+   */
+  sendTypingStop(chatId: string): void {
+    if (!this.socket || !this.socket.connected) {
+      throw new Error('WebSocket not connected');
+    }
+
+    console.log('⌨️ [WebSocket] Sending typing stop:', {
+      chatId,
+    });
+
+    this.socket.emit('typing_stop', {
+      chatId,
+    });
+  }
+
+  /**
+   * Mark message as read
+   */
+  markMessageAsRead(messageId: string, chatId: string): void {
+    if (!this.socket || !this.socket.connected) {
+      throw new Error('WebSocket not connected');
+    }
+
+    console.log('✓✓ [WebSocket] Marking message as read:', {
+      messageId,
+      chatId,
+    });
+
+    this.socket.emit('message_read', {
+      messageId,
+      chatId,
+    });
+  }
+
+  /**
+   * Set callback for message delivered
+   */
+  onMessageDelivered(callback: (event: MessageDeliveredEvent) => void): void {
+    this.onMessageDeliveredCallback = callback;
+  }
+
+  /**
+   * Set callback for message read
+   */
+  onMessageRead(callback: (event: MessageReadEvent) => void): void {
+    this.onMessageReadCallback = callback;
+  }
+
+  /**
+   * Set callback for typing start
+   */
+  onTypingStart(callback: (event: TypingStartEvent) => void): void {
+    this.onTypingStartCallback = callback;
+  }
+
+  /**
+   * Set callback for typing stop
+   */
+  onTypingStop(callback: (event: TypingStopEvent) => void): void {
+    this.onTypingStopCallback = callback;
   }
 
   /**
