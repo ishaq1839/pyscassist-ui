@@ -1,26 +1,30 @@
-import { useEffect } from 'react';
-import {
-  StyleSheet,
-  ScrollView,
-  ActivityIndicator,
-  TouchableOpacity,
-  RefreshControl,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { AvatarCreator } from '@/components/avatar/AvatarCreator';
+import { AvatarPreview } from '@/components/avatar/AvatarPreview';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
-import { fetchAgentDetail } from '@/store/thunks/agentThunks';
-import { clearError, clearAgent } from '@/store/slices/agentSlice';
+import { clearAgent, clearError } from '@/store/slices/agentSlice';
+import { AvatarData, fetchAgentDetail, updateAgentAvatar } from '@/store/thunks/agentThunks';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  TouchableOpacity,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function AgentDetailScreen() {
   const { agentId } = useLocalSearchParams<{ agentId: string }>();
   const router = useRouter();
   const dispatch = useAppDispatch();
   const { currentAgent, isLoading, error } = useAppSelector((state) => state.agent);
+  const [showAvatarCreator, setShowAvatarCreator] = useState(false);
 
   const backgroundColor = useThemeColor({}, 'background');
   const textColor = useThemeColor({}, 'text');
@@ -46,6 +50,36 @@ export default function AgentDetailScreen() {
     if (agentId) {
       dispatch(clearError());
       dispatch(fetchAgentDetail(agentId));
+    }
+  };
+
+  const handleAvatarCreated = async (avatar: AvatarData) => {
+    if (!agentId) return;
+    
+    try {
+      console.log('💾 [Agent Detail] Saving avatar to database...', {
+        agentId,
+        avatarUrl: avatar.avatarUrl,
+      });
+      
+      const result = await dispatch(updateAgentAvatar({ agentId, avatar }));
+      
+      if (updateAgentAvatar.fulfilled.match(result)) {
+        console.log('✅ [Agent Detail] Avatar saved successfully');
+        
+        // Refresh agent detail to get updated data from server
+        await dispatch(fetchAgentDetail(agentId));
+        
+        setShowAvatarCreator(false);
+        Alert.alert('Success', 'Avatar saved successfully!');
+      } else {
+        const errorMessage = result.payload || 'Failed to update avatar';
+        console.error('❌ [Agent Detail] Avatar save failed:', errorMessage);
+        Alert.alert('Error', errorMessage as string);
+      }
+    } catch (error) {
+      console.error('❌ [Agent Detail] Error updating avatar:', error);
+      Alert.alert('Error', 'Failed to update avatar. Please try again.');
     }
   };
 
@@ -106,6 +140,50 @@ export default function AgentDetailScreen() {
         refreshControl={
           <RefreshControl refreshing={isLoading} onRefresh={onRefresh} />
         }>
+        {/* Avatar Section */}
+        <ThemedView style={styles.section}>
+          <ThemedText type="subtitle" style={styles.sectionTitle}>
+            Avatar
+          </ThemedText>
+          <ThemedView style={[styles.card, { borderColor, backgroundColor: cardBackgroundColor }]}>
+            <ThemedView style={styles.avatarContainer}>
+              <AvatarPreview
+                avatarUrl={currentAgent.avatarUrl}
+                size={120}
+                onPress={() => {
+                  // Navigate to avatar detail screen instead of opening editor
+                  if (currentAgent.avatarUrl) {
+                    router.push(`/dashboard/agent/avatar/${agentId}`);
+                  } else {
+                    // If no avatar, open creator
+                    setShowAvatarCreator(true);
+                  }
+                }}
+                showEditIcon={false}
+              />
+              <TouchableOpacity
+                style={[styles.avatarButton, { backgroundColor: tintColor }]}
+                onPress={() => {
+                  if (currentAgent.avatarUrl) {
+                    router.push(`/dashboard/agent/avatar/${agentId}`);
+                  } else {
+                    setShowAvatarCreator(true);
+                  }
+                }}
+                activeOpacity={0.7}>
+                <MaterialIcons
+                  name={currentAgent.avatarUrl ? 'visibility' : 'add-photo-alternate'}
+                  size={20}
+                  color="#FFFFFF"
+                />
+                <ThemedText style={styles.avatarButtonText}>
+                  {currentAgent.avatarUrl ? 'View Avatar' : 'Create Avatar'}
+                </ThemedText>
+              </TouchableOpacity>
+            </ThemedView>
+          </ThemedView>
+        </ThemedView>
+
         {/* Basic Info */}
         <ThemedView style={styles.section}>
           <ThemedText type="subtitle" style={styles.sectionTitle}>
@@ -261,6 +339,20 @@ export default function AgentDetailScreen() {
           </ThemedView>
         )}
       </ScrollView>
+
+      {/* Avatar Creator Modal */}
+      <AvatarCreator
+        visible={showAvatarCreator}
+        onAvatarCreated={handleAvatarCreated}
+        onCancel={() => setShowAvatarCreator(false)}
+        initialAvatar={currentAgent.avatarUrl ? {
+          avatarUrl: currentAgent.avatarUrl,
+          avatarConfig: currentAgent.avatarConfig || {
+            readyPlayerMeId: '',
+            customization: {},
+          },
+        } : undefined}
+      />
     </SafeAreaView>
   );
 }
@@ -403,5 +495,24 @@ const styles = StyleSheet.create({
   memoryText: {
     fontSize: 14,
     lineHeight: 20,
+  },
+  avatarContainer: {
+    alignItems: 'center',
+    paddingVertical: 8,
+  },
+  avatarButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 8,
+    marginTop: 16,
+    gap: 8,
+  },
+  avatarButtonText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '600',
   },
 });

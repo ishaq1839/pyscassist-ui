@@ -119,9 +119,19 @@ const chatSlice = createSlice({
         });
       }
     },
-    addOptimisticMessage: (state, action: PayloadAction<{ content: string; tempId: string }>) => {
+    addOptimisticMessage: (state, action: PayloadAction<{ content: string; tempId: string; sequenceNumber?: number }>) => {
       // Add optimistic user message immediately while waiting for server response
       if (state.currentChat) {
+        // Calculate sequence number: use provided one, or calculate from all messages
+        let sequenceNumber = action.payload.sequenceNumber;
+        if (sequenceNumber === undefined) {
+          // Fallback: find max sequence number from current messages
+          const maxSeq = state.currentChatMessages.length > 0
+            ? Math.max(...state.currentChatMessages.map(msg => msg.sequenceNumber || 0))
+            : 0;
+          sequenceNumber = maxSeq + 1;
+        }
+        
         const optimisticMessage: Message = {
           messageId: action.payload.tempId,
           chatId: state.currentChat.chatId,
@@ -129,7 +139,7 @@ const chatSlice = createSlice({
           agentId: state.currentChat.agentId, // Optional - may be undefined for user chats
           role: 'user',
           content: action.payload.content,
-          sequenceNumber: state.currentChatMessages.length + 1,
+          sequenceNumber: sequenceNumber,
           created_utc: new Date().toISOString(),
           delivered: false,
           readByAll: false,

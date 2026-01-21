@@ -40,6 +40,7 @@ export const API_ENDPOINTS = {
     CREATE: '/agent',
     GET_AGENT: (agentId: string) => `/agent/${agentId}`,
     PERSONA_TYPES: '/agent/persona-types',
+    UPDATE_AVATAR: (agentId: string) => `/agent/${agentId}/avatar`,
   },
   GROUP_CHAT: {
     LIST: '/group-chat',

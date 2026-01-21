@@ -92,10 +92,10 @@ export const useGroupChatWebSocket = (options: UseGroupChatWebSocketOptions) => 
     return false;
   }, [groupChatId]);
 
-  const startConversation = useCallback(() => {
+  const startConversation = useCallback((content: string, maxRounds: number = 3) => {
     if (wsServiceRef.current && wsServiceRef.current.isConnected() && groupChatId) {
       try {
-        wsServiceRef.current.startConversation(groupChatId);
+        wsServiceRef.current.startConversation(groupChatId, content, maxRounds);
         return true;
       } catch (err: any) {
         setError(err.message || 'Failed to start conversation');

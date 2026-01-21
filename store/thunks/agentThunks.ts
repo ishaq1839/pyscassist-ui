@@ -1,6 +1,32 @@
-import { createAsyncThunk } from '@reduxjs/toolkit';
 import { apiClient } from '@/api/axiosConfig';
 import { API_ENDPOINTS } from '@/api/constants';
+import { createAsyncThunk } from '@reduxjs/toolkit';
+
+// Avatar data interface - matches backend API structure
+export interface AvatarData {
+  avatarUrl: string;             // URL to the avatar (Ready Player Me URL or custom)
+  avatarConfig: {
+    readyPlayerMeId: string;     // Ready Player Me avatar ID
+    customization: {
+      gender?: string;
+      outfit?: string;
+      hair?: string;
+      skinColor?: string;
+      // Any other customization fields
+      [key: string]: any;
+    };
+  };
+  // Additional custom fields can be added here
+  [key: string]: any;
+}
+
+// Helper interface for display purposes (derived from AvatarData)
+export interface AvatarDisplayData {
+  avatarUrl: string;
+  thumbnailUrl?: string;         // For preview/thumbnail display
+  readyPlayerMeId?: string;
+  customization?: Record<string, any>;
+}
 
 export interface AgentDetail {
   agentId: string;
@@ -34,6 +60,12 @@ export interface AgentDetail {
   };
   knownUsersCount: number;
   knownAgentsCount: number;
+  // Avatar fields at top level (matching backend response structure)
+  avatarUrl?: string;
+  avatarConfig?: {
+    readyPlayerMeId: string;
+    customization: Record<string, any>;
+  };
 }
 
 export interface AgentDetailResponse {
@@ -54,6 +86,14 @@ export interface AgentListItem {
   updated_utc: string;
   knownUsersCount: number;
   knownAgentsCount: number;
+  // Avatar fields at top level (matching backend response)
+  avatarUrl?: string;
+  avatarConfig?: {
+    readyPlayerMeId: string;
+    customization: Record<string, any>;
+  };
+  // Legacy support
+  avatar?: AvatarData;
 }
 
 // Agent list response (from GET /agent)
@@ -78,6 +118,7 @@ export interface CreateAgentRequest {
   name: string;
   personaType: string;
   persona?: string; // Optional persona field for custom agents
+  avatar?: AvatarData; // Optional avatar data
 }
 
 // Create agent response (from POST /agent)
@@ -186,9 +227,23 @@ export const createAgent = createAsyncThunk<
     });
 
     try {
+      // Build payload matching backend API structure
+      // If avatar is provided, include avatarUrl and avatarConfig fields
+      const payload: any = {
+        name: formData.name.trim(),
+        personaType: formData.personaType.trim(),
+        ...(formData.persona ? { persona: formData.persona.trim() } : {}),
+      };
+
+      // Add avatar data if provided (matching backend API structure)
+      if (formData.avatar) {
+        payload.avatarUrl = formData.avatar.avatarUrl;
+        payload.avatarConfig = formData.avatar.avatarConfig;
+      }
+
       const response = await apiClient.post<CreateAgentResponse>(
         API_ENDPOINTS.AGENT.CREATE,
-        formData
+        payload
       );
       const data = response.data;
 
@@ -257,6 +312,56 @@ export const fetchAgentDetail = createAsyncThunk<
         return rejectWithValue(error.message);
       }
       return rejectWithValue('An unexpected error occurred while fetching agent detail');
+    }
+  }
+);
+
+/**
+ * Update agent avatar
+ * Sends avatar data to PUT /agent/{agentId} endpoint
+ */
+export const updateAgentAvatar = createAsyncThunk<
+  AgentDetailResponse,
+  { agentId: string; avatar: AvatarData },
+  { rejectValue: string }
+>(
+  'agent/updateAgentAvatar',
+  async ({ agentId, avatar }, { rejectWithValue }) => {
+    console.log('👤 [Agent Thunk] Updating agent avatar...', {
+      endpoint: API_ENDPOINTS.AGENT.GET_AGENT(agentId),
+      agentId,
+      timestamp: new Date().toISOString(),
+    });
+
+    try {
+      // Send avatar data directly to PUT /agent/{agentId}
+      // The payload matches the backend API structure: { avatarUrl, avatarConfig, ... }
+      // Note: This is a PUT request, not PATCH
+      const response = await apiClient.put<AgentDetailResponse>(
+        API_ENDPOINTS.AGENT.GET_AGENT(agentId),
+        avatar
+      );
+      const data = response.data;
+
+      console.log('✅ [Agent Thunk] Agent avatar updated successfully', {
+        agentId: data.agent?.agentId,
+        hasAvatar: !!data.agent?.avatar,
+        timestamp: new Date().toISOString(),
+      });
+
+      return data;
+    } catch (error) {
+      console.error('❌ [Agent Thunk] Failed to update agent avatar', {
+        endpoint: API_ENDPOINTS.AGENT.GET_AGENT(agentId),
+        agentId,
+        error: error instanceof Error ? error.message : 'Unknown error',
+        timestamp: new Date().toISOString(),
+      });
+
+      if (error instanceof Error) {
+        return rejectWithValue(error.message);
+      }
+      return rejectWithValue('An unexpected error occurred while updating agent avatar');
     }
   }
 );

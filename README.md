@@ -35,6 +35,34 @@ npm run reset-project
 
 This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
 
+## Environment Configuration
+
+This app requires environment variables for API configuration. Create a `.env` file in the root directory:
+
+1. Copy the example file:
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Update the `.env` file with your actual values:
+
+   - **EXPO_PUBLIC_API_URL**: Your backend API base URL
+     - For mobile/Expo apps, use your computer's IP address instead of localhost
+     - Example: `http://192.168.1.100:3001`
+   
+   - **EXPO_PUBLIC_GOOGLE_CLOUD_API_KEY**: Google Cloud Speech-to-Text API key (required for Voice Chat)
+     - **Quick setup**: See [GOOGLE_CLOUD_SETUP.md](./GOOGLE_CLOUD_SETUP.md) for detailed step-by-step instructions
+     - Get your API key from: https://console.cloud.google.com/apis/credentials
+     - Enable the Speech-to-Text API in your Google Cloud project
+     - Free tier: 0-60 minutes per month
+
+3. Restart Expo after updating environment variables:
+   ```bash
+   npm start -- --clear
+   ```
+
+**Note**: The `.env` file is gitignored and will not be committed to the repository.
+
 ## Learn more
 
 To learn more about developing your project with Expo, look at the following resources:

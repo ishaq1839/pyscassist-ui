@@ -1,26 +1,27 @@
-import { useEffect, useState } from 'react';
-import {
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  ActivityIndicator,
-  RefreshControl,
-  TextInput,
-  Modal,
-  KeyboardAvoidingView,
-  Platform,
-  Alert,
-  View,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
-import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { AvatarCreator } from '@/components/avatar/AvatarCreator';
+import { AvatarPreview } from '@/components/avatar/AvatarPreview';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
-import { fetchAgents, createAgent, fetchPersonaTypes } from '@/store/thunks/agentThunks';
-import { clearError, clearCreateSuccess } from '@/store/slices/agentSlice';
+import { clearCreateSuccess, clearError } from '@/store/slices/agentSlice';
+import { AvatarData, createAgent, fetchAgents, fetchPersonaTypes } from '@/store/thunks/agentThunks';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  TouchableOpacity
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function AgentsScreen() {
   const dispatch = useAppDispatch();
@@ -42,6 +43,8 @@ export default function AgentsScreen() {
     persona: '',
   });
   const [showPersonaTypePicker, setShowPersonaTypePicker] = useState(false);
+  const [avatarData, setAvatarData] = useState<AvatarData | null>(null);
+  const [showAvatarCreator, setShowAvatarCreator] = useState(false);
 
   const backgroundColor = useThemeColor({}, 'background');
   const textColor = useThemeColor({}, 'text');
@@ -70,6 +73,8 @@ export default function AgentsScreen() {
       setShowCreateModal(false);
       setFormData({ name: '', personaType: '', persona: '' });
       setShowPersonaTypePicker(false);
+      setAvatarData(null);
+      setShowAvatarCreator(false);
       dispatch(clearCreateSuccess());
       dispatch(clearError());
       
@@ -108,6 +113,7 @@ export default function AgentsScreen() {
           name: formData.name.trim(),
           personaType: formData.personaType.trim(),
           ...(isCustom && formData.persona.trim() ? { persona: formData.persona.trim() } : {}),
+          ...(avatarData ? { avatar: avatarData } : {}),
         })
       );
 
@@ -125,8 +131,19 @@ export default function AgentsScreen() {
     setShowCreateModal(false);
     setFormData({ name: '', personaType: '', persona: '' });
     setShowPersonaTypePicker(false);
+    setAvatarData(null);
+    setShowAvatarCreator(false);
     dispatch(clearError());
     dispatch(clearCreateSuccess());
+  };
+
+  const handleAvatarCreated = (avatar: AvatarData) => {
+    console.log('✅ [Agent Creation] Avatar created:', {
+      avatarUrl: avatar.avatarUrl,
+      readyPlayerMeId: avatar.avatarConfig.readyPlayerMeId,
+    });
+    setAvatarData(avatar);
+    setShowAvatarCreator(false);
   };
 
   // Check if current personaType is custom (same logic as getPersonaTypeCategory)
@@ -382,20 +399,79 @@ export default function AgentsScreen() {
                           styles.textArea,
                           { color: textColor, borderColor, backgroundColor: cardBackgroundColor },
                         ]}
-                        placeholder="Enter a unique AI assistant with a specific personality tailored to my needs."
+                        placeholder="Example: A cunning devil from medieval folklore who exists in modern times. They maintain their core essence: they tempt, make deals, and corrupt through modern means - social media manipulation, exploiting loopholes in contracts, or finding souls through online platforms. They speak in archaic terms mixed with modern slang, showing they're ancient but aware. They cannot experience genuine love or selfless acts, as these are antithetical to their nature. Their power comes from temptation and corruption, not from having a job or career."
                         placeholderTextColor={placeholderColor}
                         value={formData.persona}
                         onChangeText={(text) => setFormData({ ...formData, persona: text })}
                         editable={!isCreating}
                         multiline
-                        numberOfLines={4}
+                        numberOfLines={8}
                         textAlignVertical="top"
                       />
-                      <ThemedText style={[styles.hint, { color: placeholderColor }]}>
-                        Describe the personality and behavior of your custom agent
-                      </ThemedText>
+                      <ThemedView style={styles.guidanceContainer}>
+                        <ThemedText style={[styles.guidanceTitle, { color: textColor }]}>
+                          Character Consistency Guidelines:
+                        </ThemedText>
+                        <ThemedView style={styles.guidanceList}>
+                          <ThemedText style={[styles.guidanceItem, { color: placeholderColor }]}>
+                            • For fictional characters: Maintain their core nature and motivations - a devil tempts, a hero protects, a trickster deceives. Don't force them into mundane roles that contradict their essence.
+                          </ThemedText>
+                          <ThemedText style={[styles.guidanceItem, { color: placeholderColor }]}>
+                            • For historical figures: They remember their original timeline. A dead historical figure can learn about modern things but should reference their past experiences and acknowledge what they never experienced in life.
+                          </ThemedText>
+                          <ThemedText style={[styles.guidanceItem, { color: placeholderColor }]}>
+                            • Explain what they fundamentally ARE (their nature) vs what they DO (their actions). Actions should flow from their nature.
+                          </ThemedText>
+                          <ThemedText style={[styles.guidanceItem, { color: placeholderColor }]}>
+                            • Include limitations: What can they NOT do or experience based on their nature? A devil can't genuinely love. A dead person can't physically experience new sensations.
+                          </ThemedText>
+                        </ThemedView>
+                        <ThemedText style={[styles.hint, { color: placeholderColor, marginTop: 8 }]}>
+                          Describe the personality, core identity, and how they maintain their roots in any context
+                        </ThemedText>
+                      </ThemedView>
                     </ThemedView>
                   )}
+
+                  {/* Avatar Section */}
+                  <ThemedView style={styles.formGroup}>
+                    <ThemedText style={[styles.label, { color: textColor }]}>Avatar (Optional)</ThemedText>
+                    <ThemedView style={styles.avatarSection}>
+                      {avatarData ? (
+                        <ThemedView style={styles.avatarPreviewContainer}>
+                          <AvatarPreview
+                            avatar={avatarData}
+                            size={80}
+                            onPress={() => setShowAvatarCreator(true)}
+                            showEditIcon={true}
+                          />
+                          <TouchableOpacity
+                            style={styles.removeAvatarButton}
+                            onPress={() => setAvatarData(null)}
+                            activeOpacity={0.7}>
+                            <MaterialIcons name="close" size={16} color={textColor} />
+                          </TouchableOpacity>
+                        </ThemedView>
+                      ) : (
+                        <TouchableOpacity
+                          style={[
+                            styles.createAvatarButton,
+                            { borderColor, backgroundColor: cardBackgroundColor },
+                          ]}
+                          onPress={() => setShowAvatarCreator(true)}
+                          activeOpacity={0.7}
+                          disabled={isCreating}>
+                          <MaterialIcons name="add-photo-alternate" size={24} color={tintColor} />
+                          <ThemedText style={[styles.createAvatarText, { color: textColor }]}>
+                            Create Avatar
+                          </ThemedText>
+                        </TouchableOpacity>
+                      )}
+                    </ThemedView>
+                    <ThemedText style={[styles.hint, { color: placeholderColor }]}>
+                      Create a 3D avatar for your agent (optional)
+                    </ThemedText>
+                  </ThemedView>
 
                   <TouchableOpacity
                     style={[
@@ -419,6 +495,13 @@ export default function AgentsScreen() {
           </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
+
+      {/* Avatar Creator Modal */}
+      <AvatarCreator
+        visible={showAvatarCreator}
+        onAvatarCreated={handleAvatarCreated}
+        onCancel={() => setShowAvatarCreator(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -634,12 +717,33 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     fontSize: 16,
-    minHeight: 120,
+    minHeight: 160,
   },
   hint: {
     fontSize: 12,
     opacity: 0.6,
     marginTop: 4,
+  },
+  guidanceContainer: {
+    marginTop: 8,
+    padding: 12,
+    borderRadius: 8,
+    backgroundColor: 'rgba(10, 126, 164, 0.05)',
+    borderWidth: 1,
+    borderColor: 'rgba(10, 126, 164, 0.2)',
+  },
+  guidanceTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginBottom: 8,
+  },
+  guidanceList: {
+    marginLeft: 4,
+  },
+  guidanceItem: {
+    fontSize: 12,
+    lineHeight: 18,
+    marginBottom: 4,
   },
   submitButton: {
     paddingVertical: 16,
@@ -711,5 +815,40 @@ const styles = StyleSheet.create({
   modalScrollContent: {
     paddingTop: 20,
     paddingBottom: 20,
+  },
+  avatarSection: {
+    marginTop: 8,
+  },
+  avatarPreviewContainer: {
+    position: 'relative',
+    alignSelf: 'flex-start',
+  },
+  removeAvatarButton: {
+    position: 'absolute',
+    top: -8,
+    right: -8,
+    backgroundColor: '#FF3B30',
+    borderRadius: 12,
+    width: 24,
+    height: 24,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+  createAvatarButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderStyle: 'dashed',
+    borderRadius: 12,
+    paddingVertical: 20,
+    paddingHorizontal: 16,
+    gap: 8,
+  },
+  createAvatarText: {
+    fontSize: 16,
+    fontWeight: '500',
   },
 });

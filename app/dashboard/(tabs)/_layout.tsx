@@ -81,6 +81,15 @@ export default function DashboardTabLayout() {
               ),
             }}
           />
+          <Tabs.Screen
+            name="voice-chat"
+            options={{
+              title: 'Voice Chat',
+              tabBarIcon: ({ color, size }) => (
+                <MaterialIcons name="mic" size={size || 28} color={color} />
+              ),
+            }}
+          />
         </Tabs>
       );
     }

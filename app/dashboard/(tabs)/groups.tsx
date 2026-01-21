@@ -165,12 +165,59 @@ export default function GroupsScreen() {
         : [...prev.selectedAgentIds, agentId];
       
       // Update agentOrder to match selected agents (maintain order)
-      const newAgentOrder = newAgentIds.filter((id) => prev.agentOrder.includes(id) || newAgentIds.includes(id));
+      // If agentOrder is empty or doesn't match, initialize it with newAgentIds
+      let newAgentOrder: string[];
+      if (prev.agentOrder.length === 0 || prev.agentOrder.length !== newAgentIds.length) {
+        newAgentOrder = [...newAgentIds];
+      } else {
+        // Maintain existing order, but filter out removed agents and add new ones at the end
+        newAgentOrder = prev.agentOrder.filter((id) => newAgentIds.includes(id));
+        const newAgents = newAgentIds.filter((id) => !prev.agentOrder.includes(id));
+        newAgentOrder = [...newAgentOrder, ...newAgents];
+      }
       
       return {
         ...prev,
         selectedAgentIds: newAgentIds,
         agentOrder: newAgentOrder,
+      };
+    });
+  };
+
+  const handleMoveAgentUp = (index: number) => {
+    if (index === 0) return; // Already at top
+    
+    setFormData((prev) => {
+      // Use agentOrder if available, otherwise use selectedAgentIds
+      const currentOrder = prev.agentOrder.length > 0 ? prev.agentOrder : prev.selectedAgentIds;
+      const newOrder = [...currentOrder];
+      
+      // Swap with previous item
+      [newOrder[index], newOrder[index - 1]] = [newOrder[index - 1], newOrder[index]];
+      
+      return {
+        ...prev,
+        selectedAgentIds: newOrder, // Update selectedAgentIds to match new order
+        agentOrder: newOrder, // Update agentOrder
+      };
+    });
+  };
+
+  const handleMoveAgentDown = (index: number) => {
+    setFormData((prev) => {
+      if (index === prev.selectedAgentIds.length - 1) return prev; // Already at bottom
+      
+      // Use agentOrder if available, otherwise use selectedAgentIds
+      const currentOrder = prev.agentOrder.length > 0 ? prev.agentOrder : prev.selectedAgentIds;
+      const newOrder = [...currentOrder];
+      
+      // Swap with next item
+      [newOrder[index], newOrder[index + 1]] = [newOrder[index + 1], newOrder[index]];
+      
+      return {
+        ...prev,
+        selectedAgentIds: newOrder, // Update selectedAgentIds to match new order
+        agentOrder: newOrder, // Update agentOrder
       };
     });
   };
@@ -476,7 +523,7 @@ export default function GroupsScreen() {
                       Agent Response Order (Optional)
                     </ThemedText>
                     <ThemedText style={[styles.hintText, { color: textColor }]}>
-                      Agents will respond in this order.
+                      Agents will respond in this order. Use arrows to reorder.
                     </ThemedText>
                     <ThemedView style={styles.orderContainer}>
                       {formData.selectedAgentIds.map((agentId, index) => {
@@ -495,6 +542,36 @@ export default function GroupsScreen() {
                             <ThemedText style={[styles.orderItemText, { color: textColor }]}>
                               {index + 1}. {participant?.displayName || agentId}
                             </ThemedText>
+                            <ThemedView style={styles.orderControls}>
+                              <TouchableOpacity
+                                style={[
+                                  styles.orderButton,
+                                  index === 0 && styles.orderButtonDisabled,
+                                ]}
+                                onPress={() => handleMoveAgentUp(index)}
+                                disabled={index === 0}
+                                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                                <MaterialIcons
+                                  name="arrow-upward"
+                                  size={18}
+                                  color={index === 0 ? borderColor : textColor}
+                                />
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[
+                                  styles.orderButton,
+                                  index === formData.selectedAgentIds.length - 1 && styles.orderButtonDisabled,
+                                ]}
+                                onPress={() => handleMoveAgentDown(index)}
+                                disabled={index === formData.selectedAgentIds.length - 1}
+                                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                                <MaterialIcons
+                                  name="arrow-downward"
+                                  size={18}
+                                  color={index === formData.selectedAgentIds.length - 1 ? borderColor : textColor}
+                                />
+                              </TouchableOpacity>
+                            </ThemedView>
                           </ThemedView>
                         );
                       })}
@@ -758,6 +835,17 @@ const styles = StyleSheet.create({
   orderItemText: {
     fontSize: 16,
     flex: 1,
+  },
+  orderControls: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  orderButton: {
+    padding: 4,
+    borderRadius: 4,
+  },
+  orderButtonDisabled: {
+    opacity: 0.3,
   },
   errorContainer: {
     backgroundColor: '#FFEBEE',

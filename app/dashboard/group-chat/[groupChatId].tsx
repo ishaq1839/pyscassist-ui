@@ -14,6 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Checkbox from 'expo-checkbox';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { useThemeColor } from '@/hooks/use-theme-color';
@@ -44,6 +45,8 @@ export default function GroupChatDetailScreen() {
   const [isTyping, setIsTyping] = useState(false); // Track if current user is typing
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const readMessagesRef = useRef<Set<string>>(new Set()); // Track which messages we've marked as read
+  const [isContinuousMode, setIsContinuousMode] = useState(false); // Continuous conversation checkbox state
+  const [isContinuousActive, setIsContinuousActive] = useState(false); // Track if continuous conversation is currently active
   
   // Animated values for typing dots
   const dot1Anim = useRef(new Animated.Value(0.4)).current;
@@ -90,6 +93,8 @@ export default function GroupChatDetailScreen() {
     isConnected: wsConnected, 
     error: wsError, 
     sendMessage: wsSendMessage,
+    startConversation: wsStartConversation,
+    stopConversation: wsStopConversation,
     sendTypingStart,
     sendTypingStop,
     markMessageAsRead,
@@ -271,6 +276,50 @@ export default function GroupChatDetailScreen() {
       setTimeout(() => {
         scrollViewRef.current?.scrollToEnd({ animated: true });
       }, 100);
+    },
+    onAgentResponse: (response) => {
+      // Handle agent_response events (for continuous conversation mode)
+      // This event is broadcast during continuous conversations
+      if (!response.data || !response.data.message || response.data.message.groupChatId !== groupChatId) {
+        return;
+      }
+
+      // Get current state
+      const state = store.getState() as any;
+      const messages = state.groups.currentGroupChatMessages || [];
+
+      // Check if message already exists
+      const messageExists = messages.some((msg: any) => msg.messageId === response.data.message.messageId);
+      if (!messageExists) {
+        // Ensure displayName is set - use agentName as fallback if displayName is missing or empty
+        const messageToAdd = {
+          ...response.data.message,
+          displayName: response.data.message.displayName || response.data.agentName || `Agent ${response.data.agentId}`,
+        };
+        
+        // Add agent response message
+        console.log('🤖 [Group Chat] Adding continuous agent response:', response.data.agentName || response.data.agentId, messageToAdd.messageId);
+        dispatch(addMessage(messageToAdd));
+        
+        // Scroll to bottom when new messages arrive
+        setTimeout(() => {
+          scrollViewRef.current?.scrollToEnd({ animated: true });
+        }, 100);
+      } else {
+        console.log('⚠️ [Group Chat] Continuous agent response already exists, skipping:', response.data.message.messageId);
+      }
+    },
+    onConversationEnded: (response) => {
+      // Handle conversation_ended events (for continuous conversation mode)
+      if (response.groupChatId !== groupChatId) {
+        return;
+      }
+
+      console.log('🛑 [Group Chat] Continuous conversation ended:', response.reason);
+      setIsContinuousActive(false);
+      
+      // Optionally show a notification or update UI
+      // You can add a toast/alert here if needed
     },
   });
 
@@ -471,18 +520,36 @@ export default function GroupChatDetailScreen() {
     }, 100);
 
     // Try WebSocket first if connected, otherwise fallback to REST API
-    if (wsConnected && wsSendMessage) {
+    if (wsConnected) {
       try {
-        const sent = wsSendMessage(content);
-        if (!sent) {
-          // WebSocket send failed, mark message as failed
-          dispatch(markMessageAsFailed({ messageId: tempMessageId }));
+        if (isContinuousMode) {
+          // Continuous conversation mode
+          const sent = wsStartConversation(content, 3); // maxRounds hardcoded to 3
+          if (!sent) {
+            // WebSocket send failed, mark message as failed
+            dispatch(markMessageAsFailed({ messageId: tempMessageId }));
+            return;
+          }
+          setIsContinuousActive(true);
+          console.log('✅ [Group Chat] Continuous conversation started via WebSocket');
+          // Note: In continuous mode, the user message might not be broadcast via group_user_message
+          // The server will handle it as part of the continuous conversation
           return;
+        } else {
+          // Normal mode
+          if (wsSendMessage) {
+            const sent = wsSendMessage(content);
+            if (!sent) {
+              // WebSocket send failed, mark message as failed
+              dispatch(markMessageAsFailed({ messageId: tempMessageId }));
+              return;
+            }
+            // WebSocket send succeeded - response handlers will update the UI
+            // The onGroupUserMessage handler will replace the optimistic message
+            console.log('✅ [Group Chat] Message sent via WebSocket, response handlers will update UI');
+            return;
+          }
         }
-        // WebSocket send succeeded - response handlers will update the UI
-        // The onGroupUserMessage handler will replace the optimistic message
-        console.log('✅ [Group Chat] Message sent via WebSocket, response handlers will update UI');
-        return;
       } catch (error) {
         console.warn('⚠️ [Group Chat] WebSocket send failed, falling back to REST API:', error);
         // Mark as failed if WebSocket throws an error
@@ -588,7 +655,7 @@ export default function GroupChatDetailScreen() {
 
   if (isLoadingMessages && currentGroupChatMessages.length === 0) {
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor }]} edges={['top']}>
+      <SafeAreaView style={[styles.container, { backgroundColor }]} edges={['top', 'bottom']}>
         <ThemedView style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={tintColor} />
           <ThemedText style={styles.loadingText}>Loading messages...</ThemedText>
@@ -599,7 +666,7 @@ export default function GroupChatDetailScreen() {
 
   if (!currentGroupChat) {
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor }]} edges={['top']}>
+      <SafeAreaView style={[styles.container, { backgroundColor }]} edges={['top', 'bottom']}>
         <ThemedView style={styles.errorContainer}>
           <ThemedText style={[styles.errorText, { color: textColor }]}>
             {messagesError || 'Group chat not found'}
@@ -615,7 +682,7 @@ export default function GroupChatDetailScreen() {
   }
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor }]} edges={['top']}>
+    <SafeAreaView style={[styles.container, { backgroundColor }]} edges={['top', 'bottom']}>
       {/* Header */}
       <View style={[styles.header, { backgroundColor: '#075E54', borderBottomColor: 'rgba(0,0,0,0.1)' }]}>
         <TouchableOpacity
@@ -660,7 +727,9 @@ export default function GroupChatDetailScreen() {
           ref={scrollViewRef}
           style={styles.messagesContainer}
           contentContainerStyle={styles.messagesContent}
-          showsVerticalScrollIndicator={false}>
+          showsVerticalScrollIndicator={true}
+          nestedScrollEnabled={true}
+          keyboardShouldPersistTaps="handled">
           {currentGroupChatMessages.length === 0 ? (
             <ThemedView style={styles.emptyContainer}>
               <ThemedText style={styles.emptyText}>
@@ -777,6 +846,39 @@ export default function GroupChatDetailScreen() {
           </View>
         )}
 
+        {/* Continuous Conversation Checkbox and Stop Button */}
+        <View style={styles.continuousModeContainer}>
+          <View style={styles.checkboxContainer}>
+            <Checkbox
+              value={isContinuousMode}
+              onValueChange={(value) => {
+                setIsContinuousMode(value);
+                // If unchecking while continuous conversation is active, stop it
+                if (!value && isContinuousActive && wsConnected && wsStopConversation) {
+                  wsStopConversation();
+                  setIsContinuousActive(false);
+                }
+              }}
+              color={isContinuousMode ? '#25D366' : undefined}
+              disabled={isContinuousActive}
+            />
+            <Text style={styles.checkboxLabel}>Allow Continuous Conversation</Text>
+          </View>
+          {isContinuousActive && (
+            <TouchableOpacity
+              style={styles.stopButton}
+              onPress={() => {
+                if (wsConnected && wsStopConversation) {
+                  wsStopConversation();
+                  setIsContinuousActive(false);
+                }
+              }}>
+              <MaterialIcons name="stop" size={18} color="#fff" />
+              <Text style={styles.stopButtonText}>Stop</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
         {/* Input */}
         <View style={styles.inputContainer}>
           <View style={styles.inputWrapper}>
@@ -890,6 +992,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 12,
     paddingBottom: 8,
+    flexGrow: 1,
   },
   emptyContainer: {
     flex: 1,
@@ -998,7 +1101,7 @@ const styles = StyleSheet.create({
   typingIndicator: {
     paddingHorizontal: 12,
     paddingVertical: 4,
-    backgroundColor: 'transparent',
+    backgroundColor: '#ECE5DD',
   },
   typingBubble: {
     flexDirection: 'row',
@@ -1035,6 +1138,40 @@ const styles = StyleSheet.create({
     color: '#667781',
     fontStyle: 'italic',
     backgroundColor: 'transparent',
+  },
+  continuousModeContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#ECE5DD',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(0, 0, 0, 0.1)',
+  },
+  checkboxContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+  },
+  checkboxLabel: {
+    marginLeft: 8,
+    fontSize: 14,
+    color: '#111B21',
+  },
+  stopButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F44336',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    gap: 4,
+  },
+  stopButtonText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
   },
   inputContainer: {
     backgroundColor: '#ECE5DD',

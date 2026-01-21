@@ -605,10 +605,11 @@ export default function ChatDetailScreen() {
       ? Math.max(...allMessages.map(msg => msg.sequenceNumber || 0))
       : 0;
     
-    // Add optimistic message immediately to UI
+    // Add optimistic message immediately to UI with correct sequence number
     dispatch(addOptimisticMessage({
       content,
       tempId: tempMessageId,
+      sequenceNumber: maxSequenceNumber + 1,
     }));
     
     // Clear input immediately
@@ -876,7 +877,7 @@ export default function ChatDetailScreen() {
 
   if (isLoading && !currentChat) {
     return (
-      <SafeAreaView style={styles.container} edges={['top']}>
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color="#075E54" />
           <Text style={styles.loadingText}>Loading chat...</Text>
@@ -887,7 +888,7 @@ export default function ChatDetailScreen() {
 
   if (!currentChat) {
     return (
-      <SafeAreaView style={styles.container} edges={['top']}>
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
         <View style={styles.errorContainer}>
           <Text style={styles.errorText}>
             {error || 'Chat not found'}

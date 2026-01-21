@@ -416,17 +416,21 @@ export class GroupChatWebSocketService {
   /**
    * Start continuous conversation
    */
-  startConversation(groupChatId: string): void {
+  startConversation(groupChatId: string, content: string, maxRounds: number = 3): void {
     if (!this.socket || !this.socket.connected) {
       throw new Error('WebSocket not connected');
     }
 
     console.log('🚀 [Group Chat WebSocket] Starting conversation:', {
       groupChatId,
+      contentLength: content.length,
+      maxRounds,
     });
 
     this.socket.emit('start_conversation', {
       groupChatId,
+      content,
+      maxRounds,
     });
   }
 

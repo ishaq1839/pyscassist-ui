@@ -1,12 +1,13 @@
-import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+import { createSlice } from '@reduxjs/toolkit';
 import {
-  fetchAgentDetail,
-  fetchAgents,
-  createAgent,
-  fetchPersonaTypes,
   AgentDetail,
   AgentListItem,
+  createAgent,
+  fetchAgentDetail,
+  fetchAgents,
+  fetchPersonaTypes,
   PersonaType,
+  updateAgentAvatar,
 } from '../thunks/agentThunks';
 
 export interface AgentState {
@@ -118,6 +119,8 @@ const agentSlice = createSlice({
           updated_utc: action.payload.agent.updated_utc,
           knownUsersCount: action.payload.agent.knownUsersCount,
           knownAgentsCount: action.payload.agent.knownAgentsCount,
+          avatarUrl: action.payload.agent.avatarUrl,
+          avatarConfig: action.payload.agent.avatarConfig,
         };
         state.agents.push(newAgent);
         state.error = null;
@@ -147,6 +150,49 @@ const agentSlice = createSlice({
       })
       .addCase(fetchAgentDetail.rejected, (state, action) => {
         console.error('❌ [Agent Slice] Fetch agent detail rejected', {
+          error: action.payload,
+        });
+        state.isLoading = false;
+        state.error = action.payload as string;
+      })
+      // Update agent avatar
+      .addCase(updateAgentAvatar.pending, (state) => {
+        console.log('⏳ [Agent Slice] Update agent avatar pending...');
+        state.isLoading = true;
+        state.error = null;
+      })
+      .addCase(updateAgentAvatar.fulfilled, (state, action) => {
+        console.log('✅ [Agent Slice] Agent avatar updated', {
+          agentId: action.payload.agent?.agentId,
+          hasAvatar: !!action.payload.agent?.avatarUrl,
+          avatarUrl: action.payload.agent?.avatarUrl,
+        });
+        state.isLoading = false;
+        // Update current agent with new avatar data (top-level fields)
+        if (state.currentAgent && action.payload.agent) {
+          state.currentAgent = {
+            ...state.currentAgent,
+            avatarUrl: action.payload.agent.avatarUrl,
+            avatarConfig: action.payload.agent.avatarConfig,
+          };
+        } else {
+          state.currentAgent = action.payload.agent;
+        }
+        // Update avatar in agents list if current agent is in the list
+        const agentIndex = state.agents.findIndex(
+          (a) => a.agentId === action.payload.agent?.agentId
+        );
+        if (agentIndex !== -1 && action.payload.agent) {
+          state.agents[agentIndex] = {
+            ...state.agents[agentIndex],
+            avatarUrl: action.payload.agent.avatarUrl,
+            avatarConfig: action.payload.agent.avatarConfig,
+          };
+        }
+        state.error = null;
+      })
+      .addCase(updateAgentAvatar.rejected, (state, action) => {
+        console.error('❌ [Agent Slice] Update agent avatar rejected', {
           error: action.payload,
         });
         state.isLoading = false;
